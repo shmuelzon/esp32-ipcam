@@ -31,16 +31,29 @@ static void microphone_capture_task(void *pvParameter)
         int16_t *pcm_buffer = (int16_t *)malloc(buffer_size * sizeof(int16_t));
         size_t pcm_length;
 
+        if (!pcm_buffer)
+        {
+            ESP_LOGE(TAG, "Failed allocating audio buffer");
+            xSemaphoreGive(capture_semaphore);
+            vTaskDelay(pdMS_TO_TICKS(20));
+            continue;
+        }
+
         if (i2s_channel_read(chan_handle, pcm_buffer, buffer_size * sizeof(int16_t), &pcm_length, 1000) != ESP_OK)
         {
             ESP_LOGE(TAG, "Microphone capture failed");
+            free(pcm_buffer);
             xSemaphoreGive(capture_semaphore);
             continue;
         }
 
         /* XXX TODO go through ipcam.c */
-        audio_encoder_encode(pcm_buffer, pcm_length / sizeof(int16_t),
-            esp_timer_get_time(), free, pcm_buffer);
+        if (audio_encoder_encode(pcm_buffer, pcm_length / sizeof(int16_t),
+            esp_timer_get_time(), free, pcm_buffer))
+        {
+            /* The encoder is falling behind, drop this frame */
+            free(pcm_buffer);
+        }
 
         xSemaphoreGive(capture_semaphore);
     }
