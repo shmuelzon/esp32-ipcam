@@ -2,6 +2,11 @@
 #include "config.h"
 #include "camera.h"
 #include "httpd_static_files.h"
+#include "wifi.h"
+#include <esp_heap_caps.h>
+#include <esp_netif.h>
+#include <esp_system.h>
+#include <esp_timer.h>
 #include "ota.h"
 #include <esp_camera.h>
 #include <esp_err.h>
@@ -72,7 +77,21 @@ static esp_err_t status_handler(httpd_req_t *req)
     char *response_str;
     cJSON *response = cJSON_CreateObject();
 
+    const char *hostname = NULL;
+    esp_netif_t *netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+
+    if (!netif)
+        netif = esp_netif_get_handle_from_ifkey("ETH_DEF");
+    if (netif)
+        esp_netif_get_hostname(netif, &hostname);
+
     cJSON_AddStringToObject(response, "version", IPCAM_VER);
+    cJSON_AddStringToObject(response, "hostname", hostname ? hostname : "");
+    cJSON_AddNumberToObject(response, "uptime", esp_timer_get_time() / 1000000);
+    cJSON_AddNumberToObject(response, "rssi", wifi_rssi_get());
+    cJSON_AddNumberToObject(response, "free_heap", esp_get_free_heap_size());
+    cJSON_AddNumberToObject(response, "free_internal",
+        heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
 
     response_str = cJSON_PrintUnformatted(response);
     httpd_resp_set_type(req, "application/json");
@@ -525,11 +544,39 @@ static int register_fs_routes(httpd_handle_t server)
     return 0;
 }
 
+static const char *content_type_get(const char *path)
+{
+    static const struct {
+        const char *ext;
+        const char *type;
+    } *p, types[] = {
+        { ".css", "text/css" },
+        { ".js", "application/javascript" },
+        { ".json", "application/json" },
+        { ".svg", "image/svg+xml" },
+        { ".png", "image/png" },
+        { ".ico", "image/x-icon" },
+        { NULL, "text/html" },
+    };
+    const char *ext = strrchr(path, '.');
+
+    for (p = types; p->ext; p++)
+    {
+        if (ext && !strcmp(ext, p->ext))
+            break;
+    }
+
+    return p->type;
+}
+
 static esp_err_t static_file_handler(httpd_req_t *req)
 {
     httpd_static_file *static_file = (httpd_static_file *)req->user_ctx;
 
     ESP_LOGD(TAG, "Handling route for %s", static_file->path);
+    /* Browsers ignore stylesheets/scripts served with the wrong type in
+     * standards mode */
+    httpd_resp_set_type(req, content_type_get(static_file->path));
     httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
     return httpd_resp_send(req, (const char *)static_file->start,
         static_file->end - static_file->start);
