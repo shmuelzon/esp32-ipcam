@@ -13,9 +13,12 @@
 #include "rtsp.h"
 #include "wifi.h"
 #include <esp_err.h>
+#include <esp_heap_caps.h>
 #include <esp_log.h>
+#include <esp_netif.h>
 #include <esp_system.h>
 #include <esp_timer.h>
+#include <esp_task_wdt.h>
 #include <nvs.h>
 #include <nvs_flash.h>
 #include <mdns.h>
@@ -23,9 +26,11 @@
 #include <freertos/queue.h>
 #include <freertos/task.h>
 #include <freertos/timers.h>
+#include <inttypes.h>
 #include <string.h>
 
 #define MAX_TOPIC_LEN 256
+#define DIAGNOSTICS_INTERVAL_SEC 10
 static const char *TAG = "IPCAM";
 
 static const char *device_name_get(void)
@@ -54,27 +59,113 @@ static const char *device_name_get(void)
     return name;
 }
 
-/* Bookkeeping functions */
-static void heartbeat_publish(void)
+static const char *reset_reason_str(void)
 {
-    char topic[MAX_TOPIC_LEN];
-    char buf[16];
+    switch (esp_reset_reason())
+    {
+    case ESP_RST_POWERON: return "PowerOn";
+    case ESP_RST_EXT: return "External";
+    case ESP_RST_SW: return "Software";
+    case ESP_RST_PANIC: return "Panic";
+    case ESP_RST_INT_WDT: return "InterruptWatchdog";
+    case ESP_RST_TASK_WDT: return "TaskWatchdog";
+    case ESP_RST_WDT: return "Watchdog";
+    case ESP_RST_DEEPSLEEP: return "DeepSleep";
+    case ESP_RST_BROWNOUT: return "Brownout";
+    case ESP_RST_SDIO: return "SDIO";
+    case ESP_RST_USB: return "USB";
+    case ESP_RST_JTAG: return "JTAG";
+    case ESP_RST_EFUSE: return "Efuse";
+    case ESP_RST_PWR_GLITCH: return "PowerGlitch";
+    case ESP_RST_CPU_LOCKUP: return "CPULockup";
+    default: return "Unknown";
+    }
+}
 
-    /* Only publish uptime when connected, we don't want it to be queued */
+static void reset(void)
+{
+    wifi_disconnect();
+    /* A clean restart, so it's reported as such (abort() is a crash) */
+    esp_restart();
+}
+
+static void ip_address_get(char *buf, size_t size)
+{
+    esp_netif_t *netif = esp_netif_get_default_netif();
+    esp_netif_ip_info_t ip_info = {};
+
+    if (!netif || esp_netif_get_ip_info(netif, &ip_info) != ESP_OK ||
+        !ip_info.ip.addr)
+    {
+        *buf = '\0';
+        return;
+    }
+
+    snprintf(buf, size, IPSTR, IP2STR(&ip_info.ip));
+}
+
+/* Bookkeeping functions */
+static void diagnostics_publish(void)
+{
+    static int64_t last_publish = 0;
+    char topic[MAX_TOPIC_LEN];
+    char buf[800];
+    char ip[16];
+    rtp_stats_t stats;
+    wifi_stats_t wifi_stats;
+    uint32_t capture_failures;
+    int exposure = -1;
+    float gain = -1;
+    int64_t now = esp_timer_get_time();
+    double interval;
+    int len;
+
+    /* Always reset the counters so each report covers a single interval */
+    rtp_stats_get(&stats, 1);
+    capture_failures = camera_capture_failures_get(1);
+    wifi_stats_get(&wifi_stats);
+    camera_sensor_status_get(&exposure, &gain);
+    ip_address_get(ip, sizeof(ip));
+    interval = last_publish ? (now - last_publish) / 1000000.0 :
+        DIAGNOSTICS_INTERVAL_SEC;
+    last_publish = now;
+
     if (!mqtt_is_connected())
         return;
 
-    /* Uptime (in seconds) */
-    sprintf(buf, "%" PRId64, esp_timer_get_time() / 1000 / 1000);
-    snprintf(topic, MAX_TOPIC_LEN, "%s/Uptime", device_name_get());
-    mqtt_publish(topic, (uint8_t *)buf, strlen(buf), config_mqtt_qos_get(),
-        config_mqtt_retained_get());
+    len = snprintf(buf, sizeof(buf),
+        "{\"ip\":\"%s\",\"rssi\":%d,\"clients\":%d,\"resolution\":\"%s\","
+        "\"quality\":%d,\"target_fps\":%d,\"fps\":%.1f,\"kbps\":%.0f,"
+        "\"frame_avg\":%" PRIu32 ",\"frame_max\":%" PRIu32 ","
+        "\"frames_dropped\":%" PRIu32 ",\"capture_failures\":%" PRIu32 ","
+        "\"audio_pps\":%.1f,\"enomem_retries\":%" PRIu32 ","
+        "\"send_errors\":%" PRIu32 ",\"free_heap\":%" PRIu32 ","
+        "\"free_internal\":%u,\"min_free_internal\":%u,"
+        "\"largest_internal\":%u,\"uptime\":%" PRId64 ","
+        "\"wifi_disconnects\":%" PRIu32 ",\"wifi_last_reason\":%u,"
+        "\"wifi_dhcp_timeouts\":%" PRIu32 ",\"wifi_driver_restarts\":%" PRIu32 ","
+        "\"wifi_roams\":%" PRIu32 ","
+        "\"reset_reason\":\"%s\",\"sensor\":\"%s\",\"exposure\":%d,"
+        "\"gain\":%.2f}",
+        ip, wifi_rssi_get(), rtsp_clients_playing_get(),
+        config_camera_resolution_get(), config_camera_quality_get(),
+        config_camera_fps_get(), stats.video_frames / interval,
+        stats.video_bytes * 8 / interval / 1000,
+        stats.video_frames ? stats.video_bytes / stats.video_frames : 0,
+        stats.video_frame_max, stats.video_frames_dropped, capture_failures,
+        stats.audio_packets / interval, stats.enomem_retries,
+        stats.send_errors, esp_get_free_heap_size(),
+        heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+        heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+        heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+        now / 1000000, wifi_stats.disconnects, wifi_stats.last_reason,
+        wifi_stats.dhcp_timeouts, wifi_stats.driver_restarts, wifi_stats.roams,
+        reset_reason_str(), camera_sensor_name_get(), exposure, gain);
+    if (len >= sizeof(buf))
+        len = sizeof(buf) - 1;
 
-    /* Free memory (in bytes) */
-    sprintf(buf, "%" PRIu32, esp_get_free_heap_size());
-    snprintf(topic, MAX_TOPIC_LEN, "%s/FreeMemory", device_name_get());
-    mqtt_publish(topic, (uint8_t *)buf, strlen(buf), config_mqtt_qos_get(),
-        config_mqtt_retained_get());
+    snprintf(topic, MAX_TOPIC_LEN, "%s/Diagnostics", device_name_get());
+    mqtt_publish(topic, (uint8_t *)buf, len, 0, 0);
 }
 
 static void self_publish(void)
@@ -94,13 +185,19 @@ static void self_publish(void)
     mqtt_publish(topic, (uint8_t *)payload, strlen(payload),
         config_mqtt_qos_get(), config_mqtt_retained_get());
 
+    /* Why we last booted, e.g. a crash or watchdog */
+    payload = (char *)reset_reason_str();
+    snprintf(topic, MAX_TOPIC_LEN, "%s/ResetReason", device_name_get());
+    mqtt_publish(topic, (uint8_t *)payload, strlen(payload),
+        config_mqtt_qos_get(), config_mqtt_retained_get());
+
     /* Config version */
     payload = config_version_get();
     snprintf(topic, MAX_TOPIC_LEN, "%s/ConfigVersion", device_name_get());
     mqtt_publish(topic, (uint8_t *)payload, strlen(payload),
         config_mqtt_qos_get(), config_mqtt_retained_get());
 
-    heartbeat_publish();
+    diagnostics_publish();
 }
 
 /* OTA functions */
@@ -110,7 +207,7 @@ static void ota_on_completed(ota_type_t type, ota_err_t err)
 
     /* All done, restart */
     if (err == OTA_ERR_SUCCESS)
-        abort();
+        reset();
 
     /* If upgrade failed, start stream again */
     camera_start();
@@ -178,7 +275,7 @@ static void management_on_restart_mqtt(const char *topic,
     if (len != 4 || strncmp((char *)payload, "true", len))
         return;
 
-    abort();
+    reset();
 }
 
 static void management_on_capture_mqtt(const char *topic,
@@ -228,7 +325,6 @@ static void management_unsubscribe(void)
     mqtt_unsubscribe("IPCAM/Restart");
 }
 
-/* Camera functions */
 static void cleanup(void)
 {
     ota_unsubscribe();
@@ -309,11 +405,13 @@ static void motion_sensor_on_trigger(int pin, int level)
 
 /* IPCAM task and event callbacks */
 typedef enum {
-    EVENT_TYPE_HEARTBEAT_TIMER,
+    EVENT_TYPE_DIAGNOSTICS_TIMER,
     EVENT_TYPE_NETWORK_CONNECTED,
     EVENT_TYPE_NETWORK_DISCONNECTED,
     EVENT_TYPE_OTA_MQTT,
+    EVENT_TYPE_OTA_STARTED,
     EVENT_TYPE_OTA_COMPLETED,
+    EVENT_TYPE_HTTPD_RESET_REQUESTED,
     EVENT_TYPE_MANAGEMENT_RESTART_MQTT,
     EVENT_TYPE_MANAGEMENT_CAPTURE_MQTT,
     EVENT_TYPE_MQTT_CONNECTED,
@@ -347,8 +445,8 @@ static void ipcam_handle_event(event_t *event)
 {
     switch (event->type)
     {
-    case EVENT_TYPE_HEARTBEAT_TIMER:
-        heartbeat_publish();
+    case EVENT_TYPE_DIAGNOSTICS_TIMER:
+        diagnostics_publish();
         break;
     case EVENT_TYPE_NETWORK_CONNECTED:
         network_on_connected();
@@ -362,8 +460,16 @@ static void ipcam_handle_event(event_t *event)
         free(event->mqtt_message.topic);
         free(event->mqtt_message.payload);
         break;
+    case EVENT_TYPE_OTA_STARTED:
+        ESP_LOGI(TAG, "OTA started, pausing capture");
+        camera_stop();
+        microphone_stop();
+        break;
     case EVENT_TYPE_OTA_COMPLETED:
         ota_on_completed(event->ota_completed.type, event->ota_completed.err);
+        break;
+    case EVENT_TYPE_HTTPD_RESET_REQUESTED:
+        reset();
         break;
     case EVENT_TYPE_MANAGEMENT_RESTART_MQTT:
         management_on_restart_mqtt(event->mqtt_message.topic,
@@ -398,9 +504,15 @@ static void ipcam_task(void *pvParameter)
 {
     event_t *event;
 
+    /* The diagnostics timer queues an event every few seconds, so if this task
+     * stops processing events for a long time, it's stuck. Have the task
+     * watchdog reboot us rather than staying up as a zombie */
+    esp_task_wdt_add(NULL);
+
     while (1)
     {
-        if (xQueueReceive(event_queue, &event, portMAX_DELAY) != pdTRUE)
+        esp_task_wdt_reset();
+        if (xQueueReceive(event_queue, &event, pdMS_TO_TICKS(5000)) != pdTRUE)
             continue;
 
         ipcam_handle_event(event);
@@ -409,19 +521,19 @@ static void ipcam_task(void *pvParameter)
     vTaskDelete(NULL);
 }
 
-static void heartbeat_timer_cb(TimerHandle_t xTimer)
+static void diagnostics_timer_cb(TimerHandle_t xTimer)
 {
     event_t *event = malloc(sizeof(*event));
 
-    event->type = EVENT_TYPE_HEARTBEAT_TIMER;
+    event->type = EVENT_TYPE_DIAGNOSTICS_TIMER;
 
-    ESP_LOGD(TAG, "Queuing event HEARTBEAT_TIMER");
+    ESP_LOGD(TAG, "Queuing event DIAGNOSTICS_TIMER");
     xQueueSend(event_queue, &event, portMAX_DELAY);
 }
 
 static int start_ipcam_task(void)
 {
-    TimerHandle_t hb_timer;
+    TimerHandle_t diagnostics_timer;
 
     if (!(event_queue = xQueueCreate(10, sizeof(event_t *))))
         return -1;
@@ -432,9 +544,11 @@ static int start_ipcam_task(void)
         return -1;
     }
 
-    hb_timer = xTimerCreate("heartbeat", pdMS_TO_TICKS(60 * 1000), pdTRUE,
-        NULL, heartbeat_timer_cb);
-    xTimerStart(hb_timer, 0);
+
+    diagnostics_timer = xTimerCreate("diagnostics",
+        pdMS_TO_TICKS(DIAGNOSTICS_INTERVAL_SEC * 1000), pdTRUE, NULL,
+        diagnostics_timer_cb);
+    xTimerStart(diagnostics_timer, 0);
 
     return 0;
 }
@@ -490,7 +604,27 @@ static void _ota_on_completed(ota_type_t type, ota_err_t err)
     event->ota_completed.type = type;
     event->ota_completed.err = err;
 
-    ESP_LOGD(TAG, "Queuing event HEARTBEAT_TIMER (%d, %d)", type, err);
+    ESP_LOGD(TAG, "Queuing event OTA_COMPLETED (%d, %d)", type, err);
+    xQueueSend(event_queue, &event, portMAX_DELAY);
+}
+
+static void _httpd_on_ota_started(ota_type_t type)
+{
+    event_t *event = malloc(sizeof(*event));
+
+    event->type = EVENT_TYPE_OTA_STARTED;
+
+    ESP_LOGD(TAG, "Queuing event OTA_STARTED (%d)", type);
+    xQueueSend(event_queue, &event, portMAX_DELAY);
+}
+
+static void _httpd_on_reset_requested(void)
+{
+    event_t *event = malloc(sizeof(*event));
+
+    event->type = EVENT_TYPE_HTTPD_RESET_REQUESTED;
+
+    ESP_LOGD(TAG, "Queuing event HTTPD_RESET_REQUESTED");
     xQueueSend(event_queue, &event, portMAX_DELAY);
 }
 
@@ -539,6 +673,8 @@ static void _motion_sensor_triggered(int pin, int level)
     ESP_LOGD(TAG, "Queuing event MOTION_SENSOR_TRIGGERED");
     xQueueSend(event_queue, &event, portMAX_DELAY);
 }
+
+
 
 void app_main()
 {
@@ -596,7 +732,9 @@ void app_main()
 
     /* Init web server */
     ESP_ERROR_CHECK(httpd_initialize());
+    httpd_set_on_ota_started_cb(_httpd_on_ota_started);
     httpd_set_on_ota_completed_cb(_ota_on_completed);
+    httpd_set_on_reset_requested_cb(_httpd_on_reset_requested);
 
     /* Init motion sensor */
     ESP_ERROR_CHECK(motion_sensor_initialize(config_motion_sensor_pin_get()));

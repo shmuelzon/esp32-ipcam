@@ -15,6 +15,10 @@ CONFIG_LWIP_MAX_SOCKETS=32
 # Finer timing for frame pacing and send retries
 CONFIG_FREERTOS_HZ=1000
 
+# Robustness: reboot (rather than hang as a zombie) if a watched task or an
+# idle task is starved for 30 seconds
+CONFIG_ESP_TASK_WDT_TIMEOUT_S=30
+CONFIG_ESP_TASK_WDT_PANIC=y
 # Full RF calibration on every boot rather than trusting data stored in NVS
 # (which was found corrupted once)
 CONFIG_ESP_PHY_RF_CAL_FULL=y

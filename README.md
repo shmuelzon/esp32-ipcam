@@ -26,10 +26,15 @@ topics to help book-keeping:
 * `IPCAM-XXX/Version` - The IPCAM application version currently running
 * `IPCAM-XXX/ConfigVersion` - The IPCAM configuration version currently loaded
   (MD5 hash of configuration file)
-* `IPCAM-XXX/Uptime` - The uptime of the ESP32, in seconds, published every
-  minute
+* `IPCAM-XXX/ResetReason` - Why the device last booted, e.g. `PowerOn`,
+  `Software`, `Panic`, `TaskWatchdog` or `Brownout`
 * `IPCAM-XXX/Status` - `Online` when running, `Offline` when powered off
   (the latter is an LWT message)
+* `IPCAM-XXX/Diagnostics` - A JSON object, published every 10 seconds, with
+  the IP address and streaming statistics for the last interval: Wi-Fi RSSI,
+  number of playing RTSP clients, actual frame rate, video bitrate,
+  average/maximum frame sizes, dropped frames, camera capture failures, audio
+  packet rate, `ENOMEM` send retries, send errors and free memory
 
 ## Compiling
 

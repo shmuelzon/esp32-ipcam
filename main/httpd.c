@@ -24,21 +24,39 @@ static const char *TAG = "HTTPD";
 static httpd_handle_t server = NULL;
 
 /* Callback functions */
+static httpd_on_ota_started_cb_t on_ota_started_cb = NULL;
 static httpd_on_ota_completed_cb_t on_ota_completed_cb = NULL;
+static httpd_on_reset_requested_cb_t on_reset_requested_cb = NULL;
+
+void httpd_set_on_ota_started_cb(httpd_on_ota_started_cb_t cb)
+{
+    on_ota_started_cb = cb;
+}
 
 void httpd_set_on_ota_completed_cb(httpd_on_ota_completed_cb_t cb)
 {
     on_ota_completed_cb = cb;
 }
 
+void httpd_set_on_reset_requested_cb(httpd_on_reset_requested_cb_t cb)
+{
+    on_reset_requested_cb = cb;
+}
+
 static void delayed_restart_timer_cb(TimerHandle_t xTimer)
 {
-    abort();
     xTimerDelete(xTimer, 0);
+    on_reset_requested_cb();
 }
 
 static esp_err_t restart_handler(httpd_req_t *req)
 {
+    if (!on_reset_requested_cb)
+    {
+        httpd_resp_send_500(req);
+        return ESP_FAIL;
+    }
+
     TimerHandle_t delayed_restart_timer = xTimerCreate("delayed_restart",
         pdMS_TO_TICKS(1000), pdFALSE, NULL, delayed_restart_timer_cb);
 
@@ -226,6 +244,11 @@ static esp_err_t ota_handler(httpd_req_t *req)
         ESP_LOGE(TAG, "Failed starting OTA: %s", ota_err_to_str(ret));
         return httpd_resp_send_500(req);
     }
+    /* Let the application make room, e.g. stop streaming. While flash is being
+     * written PSRAM isn't accessible, so network buffers come from internal RAM
+     * which is easily exhausted when streaming at the same time */
+    if (on_ota_started_cb)
+        on_ota_started_cb(ota_type);
     while (req->content_len - total_received > 0)
     {
         if ((ret = httpd_req_recv(req, buf, 2048)) <= 0)
@@ -244,6 +267,9 @@ static esp_err_t ota_handler(httpd_req_t *req)
     if ((ret = ota_close()))
     {
         ESP_LOGE(TAG, "Failed completing OTA: %s", ota_err_to_str(ret));
+        /* Let the application resume, e.g. restart streaming */
+        if (on_ota_completed_cb)
+            on_ota_completed_cb(ota_type, (ota_err_t)ret);
         return httpd_resp_send_500(req);
     }
     httpd_resp_sendstr(req, "OK");
