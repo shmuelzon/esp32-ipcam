@@ -1,5 +1,6 @@
 #include "httpd.h"
 #include "config.h"
+#include "camera.h"
 #include "httpd_static_files.h"
 #include "ota.h"
 #include <esp_camera.h>
@@ -105,14 +106,97 @@ esp_err_t still_handler(httpd_req_t *req)
     return ESP_OK;
 }
 
+/* Live sensor tuning, e.g. GET /camera/control?var=wb_mode&val=1 (val=auto for
+ * exposure/gain). Not persisted, put the final values in config.json */
+static esp_err_t camera_control_handler(httpd_req_t *req)
+{
+    char query[96], var[32], val[16];
+    int value;
+
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK ||
+        httpd_query_key_value(query, "var", var, sizeof(var)) != ESP_OK ||
+        httpd_query_key_value(query, "val", val, sizeof(val)) != ESP_OK)
+    {
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "var/val");
+    }
+
+    value = !strcmp(val, "auto") ? CAMERA_SETTING_AUTO : atoi(val);
+    if (camera_setting_set(var, value))
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "unsupported");
+
+    return httpd_resp_sendstr(req, "OK");
+}
+
+/* GET /camera/reg?addr=0x5381[&mask=0xff][&val=0x20] reads (and writes) a raw
+ * sensor register */
+static esp_err_t camera_reg_handler(httpd_req_t *req)
+{
+    char query[96], buf[16], response[64];
+    int reg, mask = 0xff, ret;
+
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK ||
+        httpd_query_key_value(query, "addr", buf, sizeof(buf)) != ESP_OK)
+    {
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "addr");
+    }
+    reg = strtol(buf, NULL, 0);
+    if (httpd_query_key_value(query, "mask", buf, sizeof(buf)) == ESP_OK)
+        mask = strtol(buf, NULL, 0);
+    if (httpd_query_key_value(query, "val", buf, sizeof(buf)) == ESP_OK &&
+        camera_reg_set(reg, mask, strtol(buf, NULL, 0)) < 0)
+    {
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "write failed");
+    }
+
+    if ((ret = camera_reg_get(reg, mask)) < 0)
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "read failed");
+
+    snprintf(response, sizeof(response), "{\"addr\":%d,\"value\":%d}", reg, ret);
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, response);
+}
+
+static esp_err_t camera_status_handler(httpd_req_t *req)
+{
+    char buf[640];
+
+    if (camera_settings_json(buf, sizeof(buf)) < 0)
+        return httpd_resp_send_500(req);
+
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, buf);
+}
+
 static int register_camera_routes(httpd_handle_t server)
 {
+    httpd_uri_t uri_control = {
+        .uri      = "/camera/control",
+        .method   = HTTP_GET,
+        .handler  = camera_control_handler,
+    };
+    httpd_uri_t uri_camera_status = {
+        .uri      = "/camera/status",
+        .method   = HTTP_GET,
+        .handler  = camera_status_handler,
+    };
+
+    httpd_uri_t uri_camera_reg = {
+        .uri      = "/camera/reg",
+        .method   = HTTP_GET,
+        .handler  = camera_reg_handler,
+    };
+
+    httpd_register_uri_handler(server, &uri_control);
+    httpd_register_uri_handler(server, &uri_camera_status);
+    httpd_register_uri_handler(server, &uri_camera_reg);
+
     httpd_uri_t uri_still = {
         .uri      = "/still",
         .method   = HTTP_GET,
         .handler  = still_handler,
         .user_ctx = NULL,
     };
+
     httpd_register_uri_handler(server, &uri_still);
 
     return 0;
