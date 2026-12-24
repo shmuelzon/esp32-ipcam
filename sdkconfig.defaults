@@ -11,3 +11,9 @@ CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
 CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
 CONFIG_ESP_BROWNOUT_DET=n
 CONFIG_COMPILER_OPTIMIZATION_PERF=y
+
+# Full RF calibration on every boot rather than trusting data stored in NVS
+# (which was found corrupted once)
+CONFIG_ESP_PHY_RF_CAL_FULL=y
+# 802.11k/v so the network can steer us to a better AP (see roaming in wifi.c)
+CONFIG_ESP_WIFI_11KV_SUPPORT=y
