@@ -45,6 +45,10 @@ static volatile int64_t associated_since = 0, ip_lost_since = 0;
 static uint32_t consecutive_failures = 0;
 static volatile int scanning = 0, roam_scanning = 0;
 static esp_timer_handle_t roam_timer = NULL;
+/* Roaming: the AP we're leaving for, and whether the next connection attempt
+ * is locked to it */
+static uint8_t roam_target_bssid[6];
+static volatile int roam_pending = 0, roam_target_set = 0;
 static wifi_stats_t stats;
 
 void wifi_set_on_connected_cb(wifi_on_connected_cb_t cb)
@@ -164,6 +168,50 @@ static void reconnect_timer_cb(void *arg)
         connect_attempt();
 }
 
+/* Lock the station's configuration to a specific AP, or release it so the
+ * strongest AP is picked. Only called while disconnected */
+static void sta_bssid_lock(const uint8_t *bssid, uint8_t channel)
+{
+    wifi_config_t config;
+
+    if (esp_wifi_get_config(WIFI_IF_STA, &config) != ESP_OK)
+        return;
+
+    config.sta.bssid_set = bssid != NULL;
+    if (bssid)
+        memcpy(config.sta.bssid, bssid, sizeof(config.sta.bssid));
+    config.sta.channel = channel;
+    esp_wifi_set_config(WIFI_IF_STA, &config);
+}
+
+/* Called on every disconnection. Connecting picks the strongest AP, which is
+ * usually the one we just left (its signal is measured right before
+ * connecting), so a roam connects to the AP chosen by the scan specifically.
+ * Any following disconnection, including failing to connect to it, releases
+ * the lock */
+static void roam_disconnected(void)
+{
+    if (roam_pending)
+    {
+        roam_pending = 0;
+        roam_target_set = 1;
+        /* Don't pin the channel: connecting with it set failed to find the
+         * AP repeatedly (reason 201), while a full scan found it right after */
+        sta_bssid_lock(roam_target_bssid, 0);
+    }
+    else if (roam_target_set)
+    {
+        roam_target_set = 0;
+        /* Still had an IP, we did connect to it and lost it later */
+        if (!has_ip)
+        {
+            ESP_LOGW(TAG, "Failed roaming to " MACSTR ", connecting to the "
+                "strongest AP", MAC2STR(roam_target_bssid));
+        }
+        sta_bssid_lock(NULL, 0);
+    }
+}
+
 static void watchdog_timer_cb(void *arg)
 {
     int64_t now = esp_timer_get_time();
@@ -200,6 +248,12 @@ static void watchdog_timer_cb(void *arg)
         esp_timer_stop(reconnect_timer);
         esp_wifi_stop();
         is_associated = 0;
+        scanning = roam_scanning = 0;
+        if (roam_pending || roam_target_set)
+        {
+            roam_pending = roam_target_set = 0;
+            sta_bssid_lock(NULL, 0);
+        }
         consecutive_failures = 0;
         /* WIFI_EVENT_STA_START will kick off a new connection */
         esp_wifi_start();
@@ -249,6 +303,7 @@ static void roam_check_done(void)
 
     roam_scanning = 0;
     /* Whatever we decide, check again later (if the signal is still low) */
+    esp_timer_stop(roam_timer);
     esp_timer_start_once(roam_timer, ROAM_CHECK_INTERVAL_US);
 
     if (esp_wifi_scan_get_ap_num(&num) != ESP_OK || !num ||
@@ -283,7 +338,10 @@ static void roam_check_done(void)
         MAC2STR(current.bssid), current.rssi, MAC2STR(aps[best].bssid),
         aps[best].rssi);
     stats.roams++;
-    /* Reconnecting picks the strongest AP, skip the reconnect back-off */
+    memcpy(roam_target_bssid, aps[best].bssid, sizeof(roam_target_bssid));
+    roam_pending = 1;
+    /* Skip the reconnect back-off, the disconnection event locks the next
+     * connection to the chosen AP */
     consecutive_failures = 0;
     esp_wifi_disconnect();
 
@@ -339,6 +397,7 @@ static void event_handler(void* arg, esp_event_base_t event_base,
                 is_associated = 0;
                 stats.disconnects++;
                 stats.last_reason = event->reason;
+                roam_disconnected();
                 ip_lost();
                 schedule_reconnect();
                 break;
