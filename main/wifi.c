@@ -470,10 +470,13 @@ eap_method_t wifi_eap_atomethod(const char *method)
 int wifi_start_ap(const char *ssid, const char *password)
 {
     wifi_config_t wifi_config = { .ap = { .max_connection = 1 } };
-    strlcpy((char *)wifi_config.ap.ssid, ssid, MAX_SSID_LEN);
+    /* Not NUL terminated if they use the entire field */
+    memcpy(wifi_config.ap.ssid, ssid,
+        strnlen(ssid, sizeof(wifi_config.ap.ssid)));
     if (password)
     {
-        strlcpy((char *)wifi_config.ap.password, password, MAX_PASSPHRASE_LEN);
+        memcpy(wifi_config.ap.password, password,
+            strnlen(password, sizeof(wifi_config.ap.password)));
         wifi_config.ap.authmode = WIFI_AUTH_WPA2_PSK;
     }
     else
@@ -501,9 +504,14 @@ int wifi_connect(const char *ssid, const char *password,
             .btm_enabled = 1,
         }
     };
-    strlcpy((char *)wifi_config.sta.ssid, ssid, MAX_SSID_LEN);
+    /* Not NUL terminated if they use the entire field */
+    memcpy(wifi_config.sta.ssid, ssid,
+        strnlen(ssid, sizeof(wifi_config.sta.ssid)));
     if (password)
-        strlcpy((char *)wifi_config.sta.password, password, MAX_PASSPHRASE_LEN);
+    {
+        memcpy(wifi_config.sta.password, password,
+            strnlen(password, sizeof(wifi_config.sta.password)));
+    }
 
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_set_config(ESP_IF_WIFI_STA, &wifi_config));
@@ -542,7 +550,7 @@ int wifi_connect(const char *ssid, const char *password,
         }
         ESP_ERROR_CHECK(esp_wifi_sta_wpa2_ent_enable());
     }
-    ESP_LOGI(TAG, "Connecting to SSID %s", wifi_config.sta.ssid);
+    ESP_LOGI(TAG, "Connecting to SSID %s", ssid);
     should_reconnect = 1;
     ip_lost_since = esp_timer_get_time();
     ESP_ERROR_CHECK(esp_wifi_start());
