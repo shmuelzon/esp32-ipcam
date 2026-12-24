@@ -7,7 +7,8 @@ else()
 endif()
 
 idf_component_register(
-    SRCS "audio_encoder.c" "camera.c" "config.c" "eth.c" "httpd.c" "ipcam.c"
+    SRCS "audio_encoder.c" "camera.c" "config.c" "eth.c" "ha_discovery.c"
+        "httpd.c" "ipcam.c"
         "log.c" "microphone.c" "motion_sensor.c" "mqtt.c" "ota.c" "resolve.c"
         "rtp.c" "rtsp.c" "wifi.c" ${homekey_src}
     INCLUDE_DIRS ".")

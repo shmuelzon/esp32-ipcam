@@ -73,6 +73,8 @@ const char *config_mqtt_username_get(void);
 const char *config_mqtt_password_get(void);
 uint8_t config_mqtt_qos_get(void);
 uint8_t config_mqtt_retained_get(void);
+uint8_t config_mqtt_ha_discovery_get(void);
+const char *config_mqtt_ha_prefix_get(void);
 
 /* Network Configuration */
 config_network_type_t config_network_type_get(void);

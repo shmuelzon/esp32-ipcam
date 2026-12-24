@@ -12,6 +12,10 @@
     },
     "publish": {
       "retain": true
+    },
+    "homeassistant": {
+      "discovery": true,
+      "prefix": "homeassistant"
     }
   },
   "rtsp": {
