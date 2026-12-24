@@ -179,6 +179,25 @@ The `camera` section below includes the following entries:
 * `horizontal_mirror` - `true`/`false` whether the image should mirrored
 * `quality` - The JPEG image compression quality (0-63) where a lower value is
   higher quality
+* Optional sensor tuning, applied on boot. Leave out to keep the sensor's
+  defaults:
+  * `exposure` - `"auto"` or a fixed exposure, in line periods
+  * `gain` - `"auto"` or a fixed gain (0-30)
+  * `gain_ceiling` - The maximal gain automatic exposure may use (2-128x)
+  * `exposure_limit` - The maximal automatic exposure, in line periods (OV3660
+    and OV5640 only)
+  * `ae_level`, `brightness`, `contrast`, `saturation`, `sharpness`, `denoise`
+  * `night_mode` - `true`/`false`, lower the frame rate in the dark for longer
+    exposures
+  * `wb_mode` - White balance: 0 (auto), 1 (sunny), 2 (cloudy), 3 (office) or
+    4 (home)
+  * `awb`, `awb_gain`, `lenc`, `raw_gma`, `bpc`, `wpc`, `dcw` - `true`/`false`
+    to enable/disable automatic white balance (and its gain), lens correction,
+    raw gamma, black/white pixel correction and downsizing
+
+  The same settings can be changed at runtime, without persisting them, via
+  `http://<IP address>/camera/control?var=<name>&val=<value>`, and the current
+  values are available at `http://<IP address>/camera/status`
 
 The `microphone` section below includes the following entries:
 ```json

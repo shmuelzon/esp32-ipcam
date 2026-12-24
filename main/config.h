@@ -36,6 +36,8 @@ int config_camera_fps_get(void);
 uint8_t config_camera_vertical_flip_get(void);
 uint8_t config_camera_horizontal_mirror_get(void);
 int config_camera_quality_get(void);
+/* Returns the value, CAMERA_SETTING_AUTO or CAMERA_SETTING_UNSET */
+int config_camera_setting_get(const char *name);
 
 /* Microphone Configuration */
 int config_microphone_din_get(void);

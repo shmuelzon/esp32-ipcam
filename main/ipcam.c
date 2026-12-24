@@ -614,6 +614,8 @@ void app_main()
         config_camera_pin_pclk_get(), config_camera_resolution_get(),
         config_camera_fps_get(), config_camera_vertical_flip_get(),
         config_camera_horizontal_mirror_get(), config_camera_quality_get()));
+    /* Optional sensor tuning (exposure, gain, white balance, ...) */
+    camera_settings_apply(config_camera_setting_get);
 
     /* Init microphone */
     ESP_ERROR_CHECK(microphone_initialize(config_microphone_clk_get(),

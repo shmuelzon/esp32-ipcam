@@ -1,3 +1,4 @@
+#include "camera.h"
 #include "config.h"
 #include <esp_err.h>
 #include <esp_log.h>
@@ -155,6 +156,24 @@ int config_camera_quality_get(void)
         return quality->valuedouble;
 
     return 12;
+}
+
+/* Optional camera tuning: a number, "auto" (where applicable) or unset */
+int config_camera_setting_get(const char *name)
+{
+    cJSON *camera = cJSON_GetObjectItemCaseSensitive(config, "camera");
+    cJSON *value = cJSON_GetObjectItemCaseSensitive(camera, name);
+
+    if (cJSON_IsNumber(value))
+        return value->valuedouble;
+    if (cJSON_IsTrue(value))
+        return 1;
+    if (cJSON_IsFalse(value))
+        return 0;
+    if (cJSON_IsString(value) && !strcmp(value->valuestring, "auto"))
+        return CAMERA_SETTING_AUTO;
+
+    return CAMERA_SETTING_UNSET;
 }
 
 /* Microphone Configuration */
