@@ -1,7 +1,7 @@
 # This file was generated using idf.py save-defconfig. It can be edited manually.
 # Espressif IoT Development Framework (ESP-IDF) Project Minimal Configuration
 #
-CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_COMPILER_OPTIMIZATION_PERF=y
 CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
@@ -9,11 +9,22 @@ CONFIG_SPIRAM=y
 CONFIG_SPIRAM_MODE_OCT=y
 CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
 CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
+# Keep internal RAM for DMA, Wi-Fi and task stacks: only small allocations stay
+# internal, everything else (including mbedTLS) goes to PSRAM
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=4096
+CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
 CONFIG_ESP_BROWNOUT_DET=n
 CONFIG_COMPILER_OPTIMIZATION_PERF=y
 CONFIG_LWIP_MAX_SOCKETS=32
 # Finer timing for frame pacing and send retries
 CONFIG_FREERTOS_HZ=1000
+
+# HomeKit/HomeKey
+CONFIG_DDK_PROTOCOL_HOMEKEY=y
+CONFIG_MBEDTLS_HKDF_C=y
+CONFIG_HAP_HTTP_SERVER_PORT=32042
+CONFIG_HAP_HTTP_MAX_OPEN_SOCKETS=6
+CONFIG_HAP_HTTP_STACK_SIZE=8192
 
 # Robustness: reboot (rather than hang as a zombie) if a watched task or an
 # idle task is starved for 30 seconds

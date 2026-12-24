@@ -1,7 +1,15 @@
+# HomeKit/HomeKey can be left out (see CONFIG_IPCAM_HOMEKEY), e.g. for devices
+# with the legacy partition table
+if(CONFIG_IPCAM_HOMEKEY)
+    set(homekey_src "homekey.cpp")
+else()
+    set(homekey_src "homekey_stub.c")
+endif()
+
 idf_component_register(
     SRCS "audio_encoder.c" "camera.c" "config.c" "eth.c" "httpd.c" "ipcam.c"
         "log.c" "microphone.c" "motion_sensor.c" "mqtt.c" "ota.c" "resolve.c"
-        "rtp.c" "rtsp.c" "wifi.c"
+        "rtp.c" "rtsp.c" "wifi.c" ${homekey_src}
     INCLUDE_DIRS ".")
 
 target_compile_definitions(${COMPONENT_TARGET} PRIVATE

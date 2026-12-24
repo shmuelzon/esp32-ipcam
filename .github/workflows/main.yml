@@ -18,12 +18,20 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Default build: 8MB flash, HomeKit/HomeKey
           - variant: esp32
             target: esp32
             defaults: sdkconfig.defaults
           - variant: esp32s3
             target: esp32s3
             defaults: sdkconfig.defaults
+          # Camera-only, legacy (4MB) partition table
+          - variant: esp32-legacy
+            target: esp32
+            defaults: sdkconfig.defaults;sdkconfig.defaults.legacy
+          - variant: esp32s3-legacy
+            target: esp32s3
+            defaults: sdkconfig.defaults;sdkconfig.defaults.legacy
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -47,6 +55,11 @@ jobs:
         run: |
           grep -F '#define CONFIG_IDF_TARGET "${{ matrix.target }}"' \
             build/config/sdkconfig.h
+          if [[ "${{ matrix.variant }}" == *-legacy ]]; then
+            ! grep -q 'CONFIG_IPCAM_HOMEKEY 1' build/config/sdkconfig.h
+          else
+            grep -q 'CONFIG_IPCAM_HOMEKEY 1' build/config/sdkconfig.h
+          fi
 
       - name: Upload Application (OTA) Image
         uses: actions/upload-artifact@v4
