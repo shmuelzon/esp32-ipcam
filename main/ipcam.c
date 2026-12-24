@@ -14,10 +14,12 @@
 #include "rtp.h"
 #include "rtsp.h"
 #include "wifi.h"
+#include <esp_attr.h>
 #include <esp_err.h>
 #include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <esp_netif.h>
+#include <esp_ota_ops.h>
 #include <esp_system.h>
 #include <esp_timer.h>
 #include <esp_task_wdt.h>
@@ -34,7 +36,15 @@
 
 #define MAX_TOPIC_LEN 256
 #define DIAGNOSTICS_INTERVAL_SEC 10
+/* Application level rollback, for devices whose bootloader doesn't support it
+ * (or wasn't built with it): if we crash this many times in a row, each time
+ * shortly after booting, boot the other OTA partition */
+#define BOOT_CRASH_ROLLBACK_THRESHOLD 3
+#define BOOT_CRASH_HEALTHY_SEC 120
+#define BOOT_CRASH_MAGIC 0x43525348 /* "CRSH" */
 static const char *TAG = "IPCAM";
+/* Survive software, panic and watchdog resets */
+static RTC_NOINIT_ATTR uint32_t boot_crash_magic, boot_crash_count;
 
 static uint8_t *device_mac_get(void)
 {
@@ -109,6 +119,52 @@ static void ip_address_get(char *buf, size_t size)
     }
 
     snprintf(buf, size, IPSTR, IP2STR(&ip_info.ip));
+}
+
+/* Roll back to the previous firmware if this one keeps crashing */
+static void boot_crash_check(void)
+{
+    esp_reset_reason_t reason = esp_reset_reason();
+    const esp_partition_t *other;
+    esp_app_desc_t desc;
+
+    /* Only count crashes, not e.g. our own reboots when the network is down */
+    if (boot_crash_magic != BOOT_CRASH_MAGIC ||
+        (reason != ESP_RST_PANIC && reason != ESP_RST_INT_WDT &&
+        reason != ESP_RST_TASK_WDT && reason != ESP_RST_WDT))
+    {
+        boot_crash_magic = BOOT_CRASH_MAGIC;
+        boot_crash_count = 0;
+        return;
+    }
+
+    if (++boot_crash_count < BOOT_CRASH_ROLLBACK_THRESHOLD)
+    {
+        ESP_LOGW(TAG, "Crashed %" PRIu32 " time(s) in a row", boot_crash_count);
+        return;
+    }
+
+    boot_crash_count = 0;
+    other = esp_ota_get_next_update_partition(NULL);
+    if (!other || esp_ota_get_partition_description(other, &desc) != ESP_OK)
+    {
+        ESP_LOGE(TAG, "Crashing repeatedly but no other app to roll back to");
+        return;
+    }
+
+    ESP_LOGE(TAG, "Crashed %d times in a row, rolling back to %s (%s)",
+        BOOT_CRASH_ROLLBACK_THRESHOLD, desc.version, other->label);
+    if (esp_ota_set_boot_partition(other) == ESP_OK)
+        esp_restart();
+    ESP_LOGE(TAG, "Failed rolling back");
+}
+
+/* Crashes only count if they happen soon after booting. Based on time, rather
+ * than e.g. on connecting, so crashing once connected is covered as well */
+static void boot_crash_healthy_check(void)
+{
+    if (esp_timer_get_time() > BOOT_CRASH_HEALTHY_SEC * 1000000LL)
+        boot_crash_count = 0;
 }
 
 /* Bookkeeping functions */
@@ -704,6 +760,7 @@ static void ipcam_handle_event(event_t *event)
     switch (event->type)
     {
     case EVENT_TYPE_DIAGNOSTICS_TIMER:
+        boot_crash_healthy_check();
         diagnostics_publish();
         break;
     case EVENT_TYPE_NETWORK_CONNECTED:
@@ -1016,6 +1073,7 @@ void app_main()
     ESP_ERROR_CHECK(ret);
 
     ESP_LOGI(TAG, "Version: %s", IPCAM_VER);
+    boot_crash_check();
 
     /* Init configuration */
     config_failed = config_initialize();

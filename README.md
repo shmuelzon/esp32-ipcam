@@ -380,6 +380,9 @@ of its contents. In order to force an upgrade regardless of the currently
 installed version, run `idf.py force-upload` or `idf.py force-upload-config`
 respectively.
 
+If a new firmware crashes 3 times in a row, each time within 2 minutes of
+booting, the device goes back to the previous one.
+
 Note that the partition table can't be changed over-the-air: devices first
 flashed with v0.1.0 use the legacy (4MB) partition table and must either keep
 being updated with the camera-only variant (see [Compiling](#compiling)), or be
