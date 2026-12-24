@@ -12,32 +12,66 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: esp32
+            target: esp32
+            defaults: sdkconfig.defaults
+          - variant: esp32s3
+            target: esp32s3
+            defaults: sdkconfig.defaults
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
           submodules: recursive
+          # The version string is derived from the tags (git describe)
+          fetch-depth: 0
 
       - name: ESP-IDF Build
         uses: espressif/esp-idf-ci-action@v1.1.0
         with:
-          esp_idf_version: v5.1.1
-          command: idf.py image
+          esp_idf_version: v5.5.6
+          # Exported as IDF_TARGET, which takes precedence over set-target
+          target: ${{ matrix.target }}
+          command: |
+            git config --global --add safe.directory '*'
+            idf.py -D SDKCONFIG_DEFAULTS="${{ matrix.defaults }}" set-target ${{ matrix.target }}
+            idf.py -D SDKCONFIG_DEFAULTS="${{ matrix.defaults }}" image
 
-      - name: Upload Application Image
-        uses: actions/upload-artifact@v3
+      - name: Check Build
+        run: |
+          grep -F '#define CONFIG_IDF_TARGET "${{ matrix.target }}"' \
+            build/config/sdkconfig.h
+
+      - name: Upload Application (OTA) Image
+        uses: actions/upload-artifact@v4
         with:
-          name: Application
+          name: Application (${{ matrix.variant }})
           path: build/ipcam.bin
 
       - name: Upload Filesystem Image
-        uses: actions/upload-artifact@v3
+        uses: actions/upload-artifact@v4
         with:
-          name: File System
+          name: File System (${{ matrix.variant }})
           path: build/fs_0.bin
 
       - name: Upload Full Flash Image
-        uses: actions/upload-artifact@v3
+        uses: actions/upload-artifact@v4
         with:
-          name: Full Flash Image
+          name: Full Flash Image (${{ matrix.variant }})
           path: build/ipcam-full.bin
+
+      - name: Upload Release
+        if: github.event_name == 'release' && github.event.action == 'published'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          sudo cp build/ipcam-full.bin ipcam-full.${{ matrix.variant }}.bin
+          sudo cp build/ipcam.bin ipcam.${{ matrix.variant }}.bin
+          gh release upload ${GITHUB_REF#refs/tags/} ipcam-full.${{ matrix.variant }}.bin
+          gh release upload ${GITHUB_REF#refs/tags/} ipcam.${{ matrix.variant }}.bin
