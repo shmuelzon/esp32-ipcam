@@ -1,5 +1,6 @@
 # Outputs
 build/
+build-*/
 
 # Build depdendencies
 dependencies.lock
@@ -11,6 +12,7 @@ sdkconfig.old
 log.txt
 
 # General
+.cache/
 *.swp
 *.swo
 tags
