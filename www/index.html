@@ -1,123 +1,91 @@
-<html>
+<!DOCTYPE html>
+<html lang="en">
 <head>
-    <title>IP Camera</title>
-    <link rel="stylesheet" href="css/mini-default.min.css">
-    <link rel="stylesheet" href="css/progress.css">
-    <script src="js/ipcam.js"></script>
+    <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>IP Camera</title>
+    <link rel="stylesheet" href="css/style.css">
+    <script src="js/ipcam.js"></script>
 </head>
 <body>
-<div style="padding: 10px">IP Camera <span id="software-version"></span> <span id="latest-release-id"></span>
-    <fieldset>
-        <legend>Management</legend>
-        <button class="small secondary" id="restart" onclick="restart()">Restart</button>
-        <input type="file" id="firmware-file" accept=".bin" style="display:none" onchange="otaStartUpload('firmware')">
-        <label for="firmware-file" class="button small primary">Upload
-            firmware</label>
-        <input type="file" id="configuration-file" accept=".bin" style="display:none"
-               onchange="otaStartUpload('configuration')">
-        <label for="configuration-file" class="button small primary">Upload
-            configuration</label>
-        <label for="modal-edit" class="button primary" onclick="downloadConfig()"><span
-                class="icon-edit inverse" title="edit config file"></span></label>
-        <input type="checkbox" id="modal-edit" class="modal">
-        <div>
-            <div class="card" style="max-width: 580px; max-height: 400px">
-                <label for="modal-edit" class="modal-close"></label>
-                <h3 class="section">Edit config file</h3>
-                <p class="section">
-                    <textarea id="config-file" rows="10" cols="70"></textarea>
-                </p>
-                <button class="tertiary" id="save" onclick="uploadConfigFile()">Save</button>
-            </div>
+<div id="progress" class="progress" hidden></div>
+
+<header class="topbar">
+    <div class="brand">
+        <svg class="icon" viewBox="0 0 24 24"><path d="M4 7h3l2-3h6l2 3h3a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1z"/><circle cx="12" cy="13" r="4"/></svg>
+        <span id="hostname">IP Camera</span>
+        <span class="pill" id="software-version"></span>
+        <span class="muted" id="latest-release-id"></span>
+    </div>
+    <div class="chips">
+        <span class="chip" id="chip-uptime" title="Uptime"></span>
+        <span class="chip" id="chip-rssi" title="WiFi signal (as measured by the device)"></span>
+        <span class="chip" id="chip-memory" title="Free internal RAM / total free heap"></span>
+    </div>
+    <nav class="actions">
+        <input type="file" id="firmware-file" accept=".bin" hidden onchange="otaStartUpload('firmware')">
+        <input type="file" id="configuration-file" accept=".bin" hidden onchange="otaStartUpload('configuration')">
+        <button class="icon-button" title="Upload firmware" onclick="document.getElementById('firmware-file').click()">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5M4 20h16"/></svg><span>Firmware</span></button>
+        <button class="icon-button" title="Upload configuration image" onclick="document.getElementById('configuration-file').click()">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5M4 20h16"/></svg><span>Config</span></button>
+        <button class="icon-button" title="Edit config.json" onclick="openConfigEditor()">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16v4zM14 6l4 4"/></svg><span>Edit</span></button>
+        <button class="icon-button" title="File manager" onclick="openFileManager('/')">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></svg><span>Files</span></button>
+        <button class="icon-button danger" title="Restart the device" onclick="restart(true)">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5"/></svg><span>Restart</span></button>
+    </nav>
+</header>
+
+<main class="layout">
+    <section class="preview">
+        <div class="preview-bar">
+            <button class="icon-button small" id="preview-toggle" title="Pause/resume live preview" onclick="togglePreview()">
+                <svg class="icon" viewBox="0 0 24 24"><path id="preview-toggle-icon" d="M8 5h3v14H8zM13 5h3v14h-3z"/></svg></button>
+            <span class="chip dark" id="camera-sensor"></span>
+            <span class="chip dark" id="camera-readout"></span>
         </div>
+        <img id="camera-preview" alt="">
+        <div class="preview-empty" id="preview-empty">Waiting for the camera...</div>
+    </section>
 
-        <label for="modal-filemanager" class="button primary" onclick="loadFileManager('/')"><span
-                class="icon-credit inverse" title="file manager"></span></label>
+    <aside class="settings" id="camera-settings">
+        <div class="settings-body" id="camera-controls"></div>
+        <footer class="settings-footer">
+            <span class="muted" id="dirty-indicator"></span>
+            <button class="button" onclick="cameraRevert()" title="Restart, applying the values stored in config.json">Revert</button>
+            <button class="button primary" onclick="cameraSave()" title="Store the current values in config.json">Save</button>
+        </footer>
+    </aside>
+</main>
 
-        <input type="checkbox" id="modal-filemanager" class="modal">
-        <div>
-            <div class="card" style="max-width: 580px; max-height: 600px">
-                <label for="modal-filemanager" class="modal-close"></label>
-                <h3 class="section">File manager</h3>
-                <div class="section"><label for="file-manager-file" class="button small primary"
-                                            title="Start upload to current dir">Upload</label>
-                    <input type="file" id="file-manager-file" style="display:none" onchange="uploadFile()"></div>
-                <div class="section">
-                    <table>
-                        <thead>
-                        <tr>
-                            <th>Name</th>
-                            <th>Size</th>
-                            <th></th>
-                        </tr>
-                        </thead>
-                        <tbody id="file-manager-list">
-                        </tbody>
-                    </table>
-                </div>
-            </div>
+<dialog id="dlg-config">
+    <form method="dialog" class="dialog">
+        <h2>config.json</h2>
+        <textarea id="config-file" spellcheck="false"></textarea>
+        <div class="dialog-actions">
+            <button class="button" value="cancel">Cancel</button>
+            <button class="button primary" type="button" onclick="uploadConfigFile()">Save &amp; restart</button>
         </div>
-        <div id="progress" class="progress-line" style="display: none"></div>
-    </fieldset>
+    </form>
+</dialog>
 
-<!--
-    <fieldset>
-        <legend>Camera Configuration</legend>
-        <div class="container">
-            <div class="row">
-                <div class="col-sm-3">
-                    Camera settings:
-                    <div class="container">
-                        <div class="row">
-                            <div class="col-sm-5"><label for="quality">Quality:</label></div>
-                            <div class="col-sm-7">10<input id="quality" type="range" min="10" max="63" value="50" />63</div>
-                        </div>
-                        <div class="row">
-                            <div class="col-sm-5"><label for="brightness">Brightness:</label></div>
-                            <div class="col-sm-7">-2<input id="brightness" type="range" min="-2" max="2" value="0" />2</div>
-                        </div>
-                        <div class="row">
-                            <div class="col-sm-5"><label for="contrast">Contrast:</label></div>
-                            <div class="col-sm-7">-2<input id="contrast" type="range" min="-2" max="2" value="0" />2</div>
-                        </div>
-                        <div class="row">
-                            <div class="col-sm-5">Quality:</div>
-                            <div class="col-sm-7"><input type="range" min="10" max="63" value="50" /></div>
-                        </div>
-                        <div class="row">
-                            <div class="col-sm-5">Quality:</div>
-                            <div class="col-sm-7"><input type="range" min="10" max="63" value="50" /></div>
-                        </div>
-                        <div class="row">
-                            <div class="col-sm-5">Quality:</div>
-                            <div class="col-sm-7"><input type="range" min="10" max="63" value="50" /></div>
-                        </div>
-                        <div class="row">
-                            <div class="col-sm-5">Quality:</div>
-                            <div class="col-sm-7"><input type="range" min="10" max="63" value="50" /></div>
-                        </div>
-                        <div class="row">
-                            <div class="col-sm-5">Quality:</div>
-                            <div class="col-sm-7"><input type="range" min="10" max="63" value="50" /></div>
-                        </div>
-                        <div class="row">
-                            <div class="col-sm-5">Quality:</div>
-                            <div class="col-sm-7"><input type="range" min="10" max="63" value="50" /></div>
-                        </div>
-                        <div class="row">
-                            <div class="col-sm-5">Quality:</div>
-                            <div class="col-sm-7"><input type="range" min="10" max="63" value="50" /></div>
-                        </div>
-                    </div>
-                </div>
-                <div class="col-sm-9">Image:</div>
-            </div>
+<dialog id="dlg-files">
+    <form method="dialog" class="dialog">
+        <h2>Files <span class="muted" id="file-manager-path">/</span></h2>
+        <table class="files">
+            <thead><tr><th>Name</th><th>Size</th><th></th></tr></thead>
+            <tbody id="file-manager-list"></tbody>
+        </table>
+        <div class="dialog-actions">
+            <input type="file" id="file-manager-file" hidden onchange="uploadFile()">
+            <button class="button" type="button" onclick="document.getElementById('file-manager-file').click()">Upload here</button>
+            <button class="button primary" value="close">Close</button>
         </div>
-    </fieldset>
--->
+    </form>
+</dialog>
 
-    <span id="message" class="toast" style="display: none">This is a toast message!</span>
-</div>
+<div id="message" class="toast" hidden></div>
 </body>
 </html>
