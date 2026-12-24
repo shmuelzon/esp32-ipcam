@@ -320,6 +320,10 @@ The `mqtt` section below includes the following entries:
     "publish": {
       "qos": 0,
       "retain": true
+    },
+    "homeassistant": {
+      "discovery": true,
+      "prefix": "homeassistant"
     }
   }
 }
@@ -336,6 +340,12 @@ The `mqtt` section below includes the following entries:
   * `username`, `password` - MQTT login credentials
   * `client_id` - The MQTT client ID
 * `publish` - Configuration for publishing topics
+* `homeassistant` - Home Assistant integration
+  * `discovery` - Whether to publish
+    [MQTT discovery](https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery)
+    messages, so the camera shows up in Home Assistant as a device with its
+    motion sensor, diagnostics sensors and a restart button. Enabled by default
+  * `prefix` - Home Assistant's discovery prefix
 
 The optional `log` section below includes the following entries:
 ```json

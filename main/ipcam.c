@@ -2,6 +2,7 @@
 #include "camera.h"
 #include "config.h"
 #include "eth.h"
+#include "ha_discovery.h"
 #include "homekey.h"
 #include "httpd.h"
 #include "log.h"
@@ -35,10 +36,22 @@
 #define DIAGNOSTICS_INTERVAL_SEC 10
 static const char *TAG = "IPCAM";
 
+static uint8_t *device_mac_get(void)
+{
+    switch (config_network_type_get())
+    {
+    case NETWORK_TYPE_ETH:
+        return eth_mac_get();
+    case NETWORK_TYPE_WIFI:
+    default:
+        return wifi_mac_get();
+    }
+}
+
 static const char *device_name_get(void)
 {
     static const char *name = NULL;
-    uint8_t *mac = NULL;
+    uint8_t *mac;
 
     if (name)
         return name;
@@ -46,15 +59,7 @@ static const char *device_name_get(void)
     if ((name = config_network_hostname_get()))
         return name;
 
-    switch (config_network_type_get())
-    {
-    case NETWORK_TYPE_ETH:
-        mac = eth_mac_get();
-        break;
-    case NETWORK_TYPE_WIFI:
-        mac = wifi_mac_get();
-        break;
-    }
+    mac = device_mac_get();
     name = malloc(14);
     sprintf((char *)name, "IPCAM-%02X%02X", mac[4], mac[5]);
 
@@ -327,6 +332,56 @@ static void management_unsubscribe(void)
     mqtt_unsubscribe("IPCAM/Restart");
 }
 
+/* Home Assistant functions */
+static void ha_discovery(void)
+{
+    char ip[16];
+
+    ip_address_get(ip, sizeof(ip));
+    ha_discovery_publish(device_name_get(), device_mac_get(), ip,
+        config_network_type_get() == NETWORK_TYPE_WIFI,
+        config_motion_sensor_pin_get() != -1);
+}
+
+static void ha_on_status_mqtt(const char *topic, const uint8_t *payload,
+    size_t len, void *ctx)
+{
+    if (len != 6 || strncmp((char *)payload, "online", len))
+        return;
+
+    ESP_LOGI(TAG, "Home Assistant started, re-publishing");
+    ha_discovery();
+    self_publish();
+}
+
+static void _ha_on_status_mqtt(const char *topic, const uint8_t *payload,
+    size_t len, void *ctx);
+
+static void ha_subscribe(void)
+{
+    char topic[MAX_TOPIC_LEN];
+
+    /* Re-publish everything when Home Assistant (re)starts */
+    if (!config_mqtt_ha_discovery_get())
+        return;
+
+    snprintf(topic, MAX_TOPIC_LEN, "%s" HA_STATUS_TOPIC_SUFFIX,
+        config_mqtt_ha_prefix_get());
+    mqtt_subscribe(topic, 0, _ha_on_status_mqtt, NULL, NULL);
+}
+
+static void ha_unsubscribe(void)
+{
+    char topic[MAX_TOPIC_LEN];
+
+    if (!config_mqtt_ha_discovery_get())
+        return;
+
+    snprintf(topic, MAX_TOPIC_LEN, "%s" HA_STATUS_TOPIC_SUFFIX,
+        config_mqtt_ha_prefix_get());
+    mqtt_unsubscribe(topic);
+}
+
 /* HomeKey functions */
 static void _homekey_on_lock_state_mqtt(const char *topic,
     const uint8_t *payload, size_t len, void *ctx);
@@ -444,6 +499,7 @@ static void homekey_on_target_state(homekey_lock_state_t target,
 /* Camera functions */
 static void cleanup(void)
 {
+    ha_unsubscribe();
     homekey_unsubscribe();
     ota_unsubscribe();
     management_unsubscribe();
@@ -483,10 +539,12 @@ static void network_on_disconnected(void)
 static void mqtt_on_connected(void)
 {
     ESP_LOGI(TAG, "Connected to MQTT");
+    ha_discovery();
     self_publish();
     ota_subscribe();
     management_subscribe();
     homekey_subscribe();
+    ha_subscribe();
 }
 
 static void mqtt_on_disconnected(void)
@@ -539,6 +597,7 @@ typedef enum {
     EVENT_TYPE_HOMEKEY_LOCK_STATE_MQTT,
     EVENT_TYPE_HOMEKEY_TAP,
     EVENT_TYPE_HOMEKEY_TARGET_STATE,
+    EVENT_TYPE_HA_STATUS_MQTT,
 } event_type_t;
 
 typedef struct {
@@ -642,6 +701,13 @@ static void ipcam_handle_event(event_t *event)
         homekey_on_target_state(event->homekey_target_state.target,
             event->homekey_target_state.issuer_id);
         free(event->homekey_target_state.issuer_id);
+        break;
+    case EVENT_TYPE_HA_STATUS_MQTT:
+        ha_on_status_mqtt(event->mqtt_message.topic,
+            event->mqtt_message.payload, event->mqtt_message.len,
+            event->mqtt_message.ctx);
+        free(event->mqtt_message.topic);
+        free(event->mqtt_message.payload);
         break;
     }
 
@@ -827,6 +893,12 @@ static void _homekey_on_lock_state_mqtt(const char *topic,
 {
     _mqtt_on_message(EVENT_TYPE_HOMEKEY_LOCK_STATE_MQTT, topic, payload, len,
         ctx);
+}
+
+static void _ha_on_status_mqtt(const char *topic, const uint8_t *payload,
+    size_t len, void *ctx)
+{
+    _mqtt_on_message(EVENT_TYPE_HA_STATUS_MQTT, topic, payload, len, ctx);
 }
 
 static char *bytes_to_hex(const uint8_t *data, size_t len)
