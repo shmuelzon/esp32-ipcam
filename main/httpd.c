@@ -105,52 +105,15 @@ esp_err_t still_handler(httpd_req_t *req)
     return ESP_OK;
 }
 
-esp_err_t stream_handler(httpd_req_t *req)
+static int register_camera_routes(httpd_handle_t server)
 {
-    return httpd_resp_send(req, req->user_ctx, strlen(req->user_ctx));
-}
-
-static void generate_sdp(char *buffer, const char *stream_host,
-    uint16_t stream_video_port, uint16_t stream_audio_port)
-{
-    sprintf(buffer,
-        "v=0\n"
-        "c=IN IP4 %s\n"
-        "m=video %" PRIu16 " RTP/AVP 26\n",
-        stream_host, stream_video_port);
-
-    if (stream_audio_port)
-    {
-        sprintf(buffer + strlen(buffer),
-            "m=audio %" PRIu16 " RTP/AVP 97\n"
-            "a=rtpmap:97 opus/48000/2\n",
-            stream_audio_port);
-    }
-}
-
-static int register_camera_routes(httpd_handle_t server,
-    const char *stream_host, uint16_t stream_video_port,
-    uint16_t stream_audio_port)
-{
-    static char sdp[128];
-
     httpd_uri_t uri_still = {
         .uri      = "/still",
         .method   = HTTP_GET,
         .handler  = still_handler,
         .user_ctx = NULL,
     };
-    httpd_uri_t uri_stream = {
-        .uri      = "/stream",
-        .method   = HTTP_GET,
-        .handler  = stream_handler,
-        .user_ctx = (void *)sdp,
-    };
-
-    generate_sdp(sdp, stream_host, stream_video_port, stream_audio_port);
-
     httpd_register_uri_handler(server, &uri_still);
-    httpd_register_uri_handler(server, &uri_stream);
 
     return 0;
 }
@@ -483,8 +446,7 @@ static int register_static_routes(httpd_handle_t server)
     return 0;
 }
 
-int httpd_initialize(const char *stream_host, uint16_t stream_video_port,
-    uint16_t stream_audio_port)
+int httpd_initialize(void)
 {
     ESP_LOGI(TAG, "Initializing HTTP server");
 
@@ -498,7 +460,7 @@ int httpd_initialize(const char *stream_host, uint16_t stream_video_port,
 
     /* Register URI handlers */
     register_management_routes(server);
-    register_camera_routes(server, stream_host, stream_video_port, stream_audio_port);
+    register_camera_routes(server);
     register_ota_routes(server);
     register_fs_routes(server);
     register_static_routes(server);

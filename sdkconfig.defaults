@@ -11,6 +11,9 @@ CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
 CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
 CONFIG_ESP_BROWNOUT_DET=n
 CONFIG_COMPILER_OPTIMIZATION_PERF=y
+CONFIG_LWIP_MAX_SOCKETS=32
+# Finer timing for frame pacing and send retries
+CONFIG_FREERTOS_HZ=1000
 
 # Full RF calibration on every boot rather than trusting data stored in NVS
 # (which was found corrupted once)

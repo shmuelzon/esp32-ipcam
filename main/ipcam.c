@@ -10,6 +10,7 @@
 #include "ota.h"
 #include "resolve.h"
 #include "rtp.h"
+#include "rtsp.h"
 #include "wifi.h"
 #include <esp_err.h>
 #include <esp_log.h>
@@ -594,8 +595,7 @@ void app_main()
     mqtt_set_on_disconnected_cb(_mqtt_on_disconnected);
 
     /* Init web server */
-    ESP_ERROR_CHECK(httpd_initialize(config_rtp_host_get(),
-        config_rtp_video_port_get(), config_rtp_audio_port_get()));
+    ESP_ERROR_CHECK(httpd_initialize());
     httpd_set_on_ota_completed_cb(_ota_on_completed);
 
     /* Init motion sensor */
@@ -627,10 +627,11 @@ void app_main()
             config_microphone_sample_rate_get()));
     }
 
-    /* Init RTP */
-    ESP_ERROR_CHECK(rtp_initialize(config_rtp_host_get(),
-        config_rtp_video_port_get(), config_rtp_audio_port_get()));
-    rtp_ttl_set(config_rtp_ttl_get());
+    /* Init RTP and the RTSP server controlling it */
+    ESP_ERROR_CHECK(rtp_initialize());
+    ESP_ERROR_CHECK(rtsp_initialize(config_rtsp_port_get(), device_name_get(),
+        config_microphone_clk_get() != -1 &&
+        config_microphone_din_get() != -1));
 
     /* Start IPCAM task */
     ESP_ERROR_CHECK(start_ipcam_task());
