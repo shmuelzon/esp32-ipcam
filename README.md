@@ -36,7 +36,8 @@ topics to help book-keeping:
   the IP address and streaming statistics for the last interval: Wi-Fi RSSI,
   number of playing RTSP clients, actual frame rate, video bitrate,
   average/maximum frame sizes, dropped frames, camera capture failures, audio
-  packet rate, `ENOMEM` send retries, send errors and free memory
+  packet rate, `ENOMEM` send retries, send errors, free memory, queued and
+  dropped MQTT messages and dropped events
 
 ## Pre-built Images
 

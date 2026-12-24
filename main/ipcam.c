@@ -36,6 +36,7 @@
 
 #define MAX_TOPIC_LEN 256
 #define DIAGNOSTICS_INTERVAL_SEC 10
+#define EVENT_QUEUE_LEN 32
 /* Application level rollback, for devices whose bootloader doesn't support it
  * (or wasn't built with it): if we crash this many times in a row, each time
  * shortly after booting, boot the other OTA partition */
@@ -43,6 +44,9 @@
 #define BOOT_CRASH_HEALTHY_SEC 120
 #define BOOT_CRASH_MAGIC 0x43525348 /* "CRSH" */
 static const char *TAG = "IPCAM";
+/* Event queue statistics, for diagnostics */
+static uint32_t events_dropped = 0;
+static UBaseType_t event_queue_min_free = EVENT_QUEUE_LEN;
 /* Survive software, panic and watchdog resets */
 static RTC_NOINIT_ATTR uint32_t boot_crash_magic, boot_crash_count;
 
@@ -172,7 +176,7 @@ static void diagnostics_publish(void)
 {
     static int64_t last_publish = 0;
     char topic[MAX_TOPIC_LEN];
-    char buf[800];
+    static EXT_RAM_BSS_ATTR char buf[1024]; /* Only used by the IPCAM task */
     char ip[16];
     rtp_stats_t stats;
     wifi_stats_t wifi_stats;
@@ -207,7 +211,9 @@ static void diagnostics_publish(void)
         "\"largest_internal\":%u,\"uptime\":%" PRId64 ","
         "\"wifi_disconnects\":%" PRIu32 ",\"wifi_last_reason\":%u,"
         "\"wifi_dhcp_timeouts\":%" PRIu32 ",\"wifi_driver_restarts\":%" PRIu32 ","
-        "\"wifi_roams\":%" PRIu32 ","
+        "\"wifi_roams\":%" PRIu32 ",\"mqtt_queued\":%u,"
+        "\"mqtt_dropped\":%" PRIu32 ",\"events_dropped\":%" PRIu32 ","
+        "\"event_queue_min_free\":%u,"
         "\"reset_reason\":\"%s\",\"sensor\":\"%s\",\"exposure\":%d,"
         "\"gain\":%.2f}",
         ip, wifi_rssi_get(), rtsp_clients_playing_get(),
@@ -223,6 +229,8 @@ static void diagnostics_publish(void)
         heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
         now / 1000000, wifi_stats.disconnects, wifi_stats.last_reason,
         wifi_stats.dhcp_timeouts, wifi_stats.driver_restarts, wifi_stats.roams,
+        mqtt_queued_publications_get(), mqtt_dropped_publications_get(),
+        events_dropped, (unsigned)event_queue_min_free,
         reset_reason_str(), camera_sensor_name_get(), exposure, gain);
     if (len >= sizeof(buf))
         len = sizeof(buf) - 1;
@@ -706,7 +714,6 @@ typedef struct {
  * calling us, so blocking it on a full queue while our task waits for that same
  * lock (e.g. when publishing) is a deadlock. And a blocked event loop never
  * handles Wi-Fi reconnections. So never wait forever */
-#define EVENT_QUEUE_LEN 32
 #define EVENT_QUEUE_LOW_PRIO_MIN_FREE 16
 #define EVENT_POST_TIMEOUT_MS 5000
 
@@ -750,12 +757,13 @@ static void event_free(event_t *event)
 static void event_post(event_t *event, event_prio_t prio)
 {
     event_type_t type = event->type;
+    UBaseType_t free_slots = uxQueueSpacesAvailable(event_queue);
 
-    if (prio == EVENT_PRIO_LOW &&
-        uxQueueSpacesAvailable(event_queue) < EVENT_QUEUE_LOW_PRIO_MIN_FREE)
-    {
+    if (free_slots < event_queue_min_free)
+        event_queue_min_free = free_slots;
+
+    if (prio == EVENT_PRIO_LOW && free_slots < EVENT_QUEUE_LOW_PRIO_MIN_FREE)
         goto drop;
-    }
 
     if (xQueueSend(event_queue, &event, prio == EVENT_PRIO_LOW ? 0 :
         pdMS_TO_TICKS(EVENT_POST_TIMEOUT_MS)) == pdTRUE)
@@ -768,6 +776,7 @@ static void event_post(event_t *event, event_prio_t prio)
         state_event_dropped = 1;
 
 drop:
+    events_dropped++;
     event_free(event);
 }
 
