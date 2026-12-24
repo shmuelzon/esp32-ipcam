@@ -233,8 +233,10 @@ static void diagnostics_publish(void)
 
 static void self_publish(void)
 {
+    static uint8_t prev_log_published = 0;
     char topic[MAX_TOPIC_LEN];
     char *payload;
+    size_t len;
 
     /* Current status */
     payload = "Online";
@@ -259,6 +261,20 @@ static void self_publish(void)
     snprintf(topic, MAX_TOPIC_LEN, "%s/ConfigVersion", device_name_get());
     mqtt_publish(topic, (uint8_t *)payload, strlen(payload),
         config_mqtt_qos_get(), config_mqtt_retained_get());
+
+    /* The previous boot's last log lines, once per boot */
+    if (!prev_log_published)
+    {
+        prev_log_published = 1;
+        if ((payload = log_previous_boot_get(&len)))
+        {
+            snprintf(topic, MAX_TOPIC_LEN, "%s/PreviousBootLog",
+                device_name_get());
+            mqtt_publish(topic, (uint8_t *)payload, len, config_mqtt_qos_get(),
+                config_mqtt_retained_get());
+            free(payload);
+        }
+    }
 
     diagnostics_publish();
 }
@@ -1064,6 +1080,9 @@ void app_main()
 {
     int config_failed;
 
+    /* Init logging, first so everything is kept for the next boot */
+    ESP_ERROR_CHECK(log_initialize());
+
     /* Initialize NVS */
     esp_err_t ret = nvs_flash_init();
     if (ret == ESP_ERR_NVS_NO_FREE_PAGES) {
@@ -1077,9 +1096,6 @@ void app_main()
 
     /* Init configuration */
     config_failed = config_initialize();
-
-    /* Init remote logging */
-    ESP_ERROR_CHECK(log_initialize());
 
     /* Init OTA */
     ESP_ERROR_CHECK(ota_initialize());

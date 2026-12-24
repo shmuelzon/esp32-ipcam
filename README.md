@@ -28,6 +28,8 @@ topics to help book-keeping:
   (MD5 hash of configuration file)
 * `IPCAM-XXX/ResetReason` - Why the device last booted, e.g. `PowerOn`,
   `Software`, `Panic`, `TaskWatchdog` or `Brownout`
+* `IPCAM-XXX/PreviousBootLog` - The last log lines of the previous boot,
+  published after any reset other than a power loss (e.g. after a crash)
 * `IPCAM-XXX/Status` - `Online` when running, `Offline` when powered off
   (the latter is an LWT message)
 * `IPCAM-XXX/Diagnostics` - A JSON object, published every 10 seconds, with
@@ -95,6 +97,8 @@ idf.py -B build-legacy -D SDKCONFIG=build-legacy/sdkconfig \
 If configured, the application can send the logs remotely via UDP to another
 host to allow receiving logs from remote devices without a serial connection.
 To receive these logs on your host, execute `idf.py remote-monitor`.
+Lines logged while the network was down, as well as the last lines before an
+unexpected reset, are sent once connected.
 
 ## Configuration
 
