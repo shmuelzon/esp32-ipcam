@@ -7,6 +7,12 @@
 
 /* Constants */
 static const char *TAG = "MQTT";
+/* Publications queued while disconnected are kept in RAM, don't let a long
+ * outage (e.g. motion events while the network is down) eat all the memory */
+#define MAX_QUEUED_PUBLICATIONS 32
+/* Detect a dead broker connection (e.g. half-open TCP after a WiFi blip)
+ * within ~1 minute instead of the default ~3 minutes */
+#define KEEPALIVE_SEC 30
 
 /* Types */
 typedef struct mqtt_subscription_t {
@@ -31,6 +37,7 @@ static esp_mqtt_client_handle_t mqtt_handle = NULL;
 static mqtt_subscription_t *subscription_list = NULL;
 static mqtt_publications_t *publications_list = NULL;
 static uint8_t is_connected = 0;
+static size_t num_queued_publications = 0;
 
 /* Callback functions */
 static mqtt_on_connected_cb_t on_connected_cb = NULL;
@@ -105,10 +112,28 @@ static void mqtt_subscription_remove(mqtt_subscription_t **list,
     mqtt_subscription_free(tmp);
 }
 
+static void mqtt_publication_free(mqtt_publications_t *mqtt_publication);
+
 static mqtt_publications_t *mqtt_publication_add(mqtt_publications_t **list,
     const char *topic, uint8_t *payload, size_t len, int qos, uint8_t retained)
 {
-    mqtt_publications_t *pub = malloc(sizeof(*pub));
+    mqtt_publications_t *pub, **cur;
+
+    /* Drop the oldest publication (at the tail) if the queue is full */
+    if (num_queued_publications >= MAX_QUEUED_PUBLICATIONS)
+    {
+        for (cur = list; *cur && (*cur)->next; cur = &(*cur)->next);
+        if (*cur)
+        {
+            ESP_LOGW(TAG, "Publication queue full, dropping %s",
+                (*cur)->topic);
+            mqtt_publication_free(*cur);
+            *cur = NULL;
+            num_queued_publications--;
+        }
+    }
+
+    pub = malloc(sizeof(*pub));
 
     pub->topic = strdup(topic);
     pub->payload = malloc(len);
@@ -119,6 +144,7 @@ static mqtt_publications_t *mqtt_publication_add(mqtt_publications_t **list,
 
     pub->next = *list;
     *list = pub;
+    num_queued_publications++;
 
     return pub;
 }
@@ -141,15 +167,27 @@ static void mqtt_publications_free(mqtt_publications_t **list)
         mqtt_publication_free(cur);
     }
     *head = NULL;
+    num_queued_publications = 0;
 }
 
 static void mqtt_publications_publish(mqtt_publications_t *list)
 {
-    for (; list; list = list->next)
+    mqtt_publications_t *reversed = NULL, *next;
+
+    /* The queue is newest-first, publish oldest-first so retained topics end
+     * up with the latest value */
+    for (; list; list = next)
+    {
+        next = list->next;
+        list->next = reversed;
+        reversed = list;
+    }
+    publications_list = reversed;
+
+    for (list = reversed; list; list = list->next)
     {
         ESP_LOGI(TAG, "Publishing from queue: %s = %.*s", list->topic,
             list->len, list->payload);
-
         mqtt_publish(list->topic, list->payload, list->len, list->qos,
             list->retained);
     }
@@ -305,6 +343,7 @@ int mqtt_connect(const char *host, uint16_t port, const char *client_id,
             }
         },
         .session = {
+            .keepalive = KEEPALIVE_SEC,
             .last_will = {
                 .topic = lwt_topic,
                 .msg = lwt_msg,
