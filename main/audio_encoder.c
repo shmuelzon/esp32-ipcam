@@ -9,7 +9,9 @@
 
 static const char *TAG = "Audio Encoder";
 static const size_t opus_frame_length_ms = 20;
-static const size_t opus_max_combined_frames = 120 /* ms */ / opus_frame_length_ms;
+/* Frames can be combined to send less packets, up to 120ms. But that delays the
+ * audio, and players delay the video accordingly to keep them in sync */
+static const size_t opus_max_combined_frames = 20 /* ms */ / opus_frame_length_ms;
 static const size_t opus_max_packet_size = 3 * 1276;
 
 typedef struct {
