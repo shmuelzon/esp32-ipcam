@@ -896,7 +896,8 @@ static int start_ipcam_task(void)
     if (!(event_queue = xQueueCreate(EVENT_QUEUE_LEN, sizeof(event_t *))))
         return -1;
 
-    if (xTaskCreatePinnedToCore(ipcam_task, "ipcam_task", 4096, NULL, 5, NULL,
+    /* Publishing everything on connection left just ~650 bytes out of 4KB */
+    if (xTaskCreatePinnedToCore(ipcam_task, "ipcam_task", 6144, NULL, 5, NULL,
         1) != pdPASS)
     {
         return -1;
