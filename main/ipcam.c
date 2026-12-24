@@ -628,7 +628,76 @@ typedef struct {
     };
 } event_t;
 
+/* The event queue is drained by a single task. Producers are the MQTT client's
+ * task, the network event loop, timers, the web server and HomeKit, none of
+ * which may be blocked indefinitely: the MQTT task holds the client's lock while
+ * calling us, so blocking it on a full queue while our task waits for that same
+ * lock (e.g. when publishing) is a deadlock. And a blocked event loop never
+ * handles Wi-Fi reconnections. So never wait forever */
+#define EVENT_QUEUE_LEN 32
+#define EVENT_QUEUE_LOW_PRIO_MIN_FREE 16
+#define EVENT_POST_TIMEOUT_MS 5000
+
+typedef enum {
+    EVENT_PRIO_LOW, /* May be dropped if the queue is getting full */
+    EVENT_PRIO_NORMAL,
+    EVENT_PRIO_STATE, /* We can't keep working correctly without it */
+} event_prio_t;
+
 static QueueHandle_t event_queue;
+static volatile uint8_t state_event_dropped = 0;
+
+static void event_free(event_t *event)
+{
+    switch (event->type)
+    {
+    case EVENT_TYPE_OTA_MQTT:
+    case EVENT_TYPE_MANAGEMENT_RESTART_MQTT:
+    case EVENT_TYPE_MANAGEMENT_CAPTURE_MQTT:
+    case EVENT_TYPE_HOMEKEY_LOCK_STATE_MQTT:
+    case EVENT_TYPE_HA_STATUS_MQTT:
+        free(event->mqtt_message.topic);
+        free(event->mqtt_message.payload);
+        break;
+    case EVENT_TYPE_HOMEKEY_TAP:
+        free(event->homekey_tap.issuer_id);
+        free(event->homekey_tap.endpoint_id);
+        break;
+    case EVENT_TYPE_HOMEKEY_TARGET_STATE:
+        free(event->homekey_target_state.issuer_id);
+        break;
+    default:
+        break;
+    }
+
+    free(event);
+}
+
+/* Queue an event for the IPCAM task, never blocking indefinitely (see
+ * EVENT_QUEUE_LEN). Takes ownership of the event */
+static void event_post(event_t *event, event_prio_t prio)
+{
+    event_type_t type = event->type;
+
+    if (prio == EVENT_PRIO_LOW &&
+        uxQueueSpacesAvailable(event_queue) < EVENT_QUEUE_LOW_PRIO_MIN_FREE)
+    {
+        goto drop;
+    }
+
+    if (xQueueSend(event_queue, &event, prio == EVENT_PRIO_LOW ? 0 :
+        pdMS_TO_TICKS(EVENT_POST_TIMEOUT_MS)) == pdTRUE)
+    {
+        return;
+    }
+
+    ESP_LOGE(TAG, "Event queue is full, dropping event %d", type);
+    if (prio == EVENT_PRIO_STATE)
+        state_event_dropped = 1;
+
+drop:
+    event_free(event);
+}
 
 static void ipcam_handle_event(event_t *event)
 {
@@ -646,8 +715,6 @@ static void ipcam_handle_event(event_t *event)
     case EVENT_TYPE_OTA_MQTT:
         ota_on_mqtt(event->mqtt_message.topic, event->mqtt_message.payload,
             event->mqtt_message.len, event->mqtt_message.ctx);
-        free(event->mqtt_message.topic);
-        free(event->mqtt_message.payload);
         break;
     case EVENT_TYPE_OTA_STARTED:
         ESP_LOGI(TAG, "OTA started, pausing capture");
@@ -664,15 +731,11 @@ static void ipcam_handle_event(event_t *event)
         management_on_restart_mqtt(event->mqtt_message.topic,
             event->mqtt_message.payload, event->mqtt_message.len,
             event->mqtt_message.ctx);
-        free(event->mqtt_message.topic);
-        free(event->mqtt_message.payload);
         break;
     case EVENT_TYPE_MANAGEMENT_CAPTURE_MQTT:
         management_on_capture_mqtt(event->mqtt_message.topic,
             event->mqtt_message.payload, event->mqtt_message.len,
             event->mqtt_message.ctx);
-        free(event->mqtt_message.topic);
-        free(event->mqtt_message.payload);
         break;
     case EVENT_TYPE_MQTT_CONNECTED:
         mqtt_on_connected();
@@ -688,30 +751,23 @@ static void ipcam_handle_event(event_t *event)
         homekey_on_lock_state_mqtt(event->mqtt_message.topic,
             event->mqtt_message.payload, event->mqtt_message.len,
             event->mqtt_message.ctx);
-        free(event->mqtt_message.topic);
-        free(event->mqtt_message.payload);
         break;
     case EVENT_TYPE_HOMEKEY_TAP:
         homekey_on_tap(event->homekey_tap.issuer_id,
             event->homekey_tap.endpoint_id);
-        free(event->homekey_tap.issuer_id);
-        free(event->homekey_tap.endpoint_id);
         break;
     case EVENT_TYPE_HOMEKEY_TARGET_STATE:
         homekey_on_target_state(event->homekey_target_state.target,
             event->homekey_target_state.issuer_id);
-        free(event->homekey_target_state.issuer_id);
         break;
     case EVENT_TYPE_HA_STATUS_MQTT:
         ha_on_status_mqtt(event->mqtt_message.topic,
             event->mqtt_message.payload, event->mqtt_message.len,
             event->mqtt_message.ctx);
-        free(event->mqtt_message.topic);
-        free(event->mqtt_message.payload);
         break;
     }
 
-    free(event);
+    event_free(event);
 }
 
 static void ipcam_task(void *pvParameter)
@@ -726,6 +782,12 @@ static void ipcam_task(void *pvParameter)
     while (1)
     {
         esp_task_wdt_reset();
+        if (state_event_dropped)
+        {
+            /* E.g. we don't know we're connected, so we'd never subscribe */
+            ESP_LOGE(TAG, "Missed a connection state change, restarting");
+            reset();
+        }
         if (xQueueReceive(event_queue, &event, pdMS_TO_TICKS(5000)) != pdTRUE)
             continue;
 
@@ -742,14 +804,14 @@ static void diagnostics_timer_cb(TimerHandle_t xTimer)
     event->type = EVENT_TYPE_DIAGNOSTICS_TIMER;
 
     ESP_LOGD(TAG, "Queuing event DIAGNOSTICS_TIMER");
-    xQueueSend(event_queue, &event, portMAX_DELAY);
+    event_post(event, EVENT_PRIO_LOW);
 }
 
 static int start_ipcam_task(void)
 {
     TimerHandle_t diagnostics_timer;
 
-    if (!(event_queue = xQueueCreate(10, sizeof(event_t *))))
+    if (!(event_queue = xQueueCreate(EVENT_QUEUE_LEN, sizeof(event_t *))))
         return -1;
 
     if (xTaskCreatePinnedToCore(ipcam_task, "ipcam_task", 4096, NULL, 5, NULL,
@@ -781,7 +843,7 @@ static void _mqtt_on_message(event_type_t type, const char *topic,
 
     ESP_LOGD(TAG, "Queuing event MQTT message %d (%s, %p, %u, %p)", type, topic,
         payload, len, ctx);
-    xQueueSend(event_queue, &event, portMAX_DELAY);
+    event_post(event, EVENT_PRIO_NORMAL);
 }
 
 static void _network_on_connected(void)
@@ -791,7 +853,7 @@ static void _network_on_connected(void)
     event->type = EVENT_TYPE_NETWORK_CONNECTED;
 
     ESP_LOGD(TAG, "Queuing event NETWORK_CONNECTED");
-    xQueueSend(event_queue, &event, portMAX_DELAY);
+    event_post(event, EVENT_PRIO_STATE);
 }
 
 static void _network_on_disconnected(void)
@@ -801,7 +863,7 @@ static void _network_on_disconnected(void)
     event->type = EVENT_TYPE_NETWORK_DISCONNECTED;
 
     ESP_LOGD(TAG, "Queuing event NETWORK_DISCONNECTED");
-    xQueueSend(event_queue, &event, portMAX_DELAY);
+    event_post(event, EVENT_PRIO_STATE);
 }
 
 static void _ota_on_mqtt(const char *topic, const uint8_t *payload, size_t len,
@@ -819,7 +881,7 @@ static void _ota_on_completed(ota_type_t type, ota_err_t err)
     event->ota_completed.err = err;
 
     ESP_LOGD(TAG, "Queuing event OTA_COMPLETED (%d, %d)", type, err);
-    xQueueSend(event_queue, &event, portMAX_DELAY);
+    event_post(event, EVENT_PRIO_STATE);
 }
 
 static void _httpd_on_ota_started(ota_type_t type)
@@ -829,7 +891,7 @@ static void _httpd_on_ota_started(ota_type_t type)
     event->type = EVENT_TYPE_OTA_STARTED;
 
     ESP_LOGD(TAG, "Queuing event OTA_STARTED (%d)", type);
-    xQueueSend(event_queue, &event, portMAX_DELAY);
+    event_post(event, EVENT_PRIO_NORMAL);
 }
 
 static void _httpd_on_reset_requested(void)
@@ -839,7 +901,7 @@ static void _httpd_on_reset_requested(void)
     event->type = EVENT_TYPE_HTTPD_RESET_REQUESTED;
 
     ESP_LOGD(TAG, "Queuing event HTTPD_RESET_REQUESTED");
-    xQueueSend(event_queue, &event, portMAX_DELAY);
+    event_post(event, EVENT_PRIO_NORMAL);
 }
 
 static void _management_on_restart_mqtt(const char *topic,
@@ -863,7 +925,7 @@ static void _mqtt_on_connected(void)
     event->type = EVENT_TYPE_MQTT_CONNECTED;
 
     ESP_LOGD(TAG, "Queuing event MQTT_CONNECTED");
-    xQueueSend(event_queue, &event, portMAX_DELAY);
+    event_post(event, EVENT_PRIO_STATE);
 }
 
 static void _mqtt_on_disconnected(void)
@@ -873,7 +935,7 @@ static void _mqtt_on_disconnected(void)
     event->type = EVENT_TYPE_MQTT_DISCONNECTED;
 
     ESP_LOGD(TAG, "Queuing event MQTT_DISCONNECTED");
-    xQueueSend(event_queue, &event, portMAX_DELAY);
+    event_post(event, EVENT_PRIO_STATE);
 }
 
 static void _motion_sensor_triggered(int pin, int level)
@@ -885,7 +947,7 @@ static void _motion_sensor_triggered(int pin, int level)
     event->motion_sensor_triggered.level = level;
 
     ESP_LOGD(TAG, "Queuing event MOTION_SENSOR_TRIGGERED");
-    xQueueSend(event_queue, &event, portMAX_DELAY);
+    event_post(event, EVENT_PRIO_NORMAL);
 }
 
 static void _homekey_on_lock_state_mqtt(const char *topic,
@@ -923,7 +985,7 @@ static void _homekey_on_tap(const uint8_t *issuer_id, size_t issuer_id_len,
     event->homekey_tap.endpoint_id = bytes_to_hex(endpoint_id, endpoint_id_len);
 
     ESP_LOGD(TAG, "Queuing event HOMEKEY_TAP");
-    xQueueSend(event_queue, &event, portMAX_DELAY);
+    event_post(event, EVENT_PRIO_NORMAL);
 }
 
 static void _homekey_on_target_state(homekey_lock_state_t target,
@@ -937,7 +999,7 @@ static void _homekey_on_target_state(homekey_lock_state_t target,
         issuer_id ? bytes_to_hex(issuer_id, issuer_id_len) : NULL;
 
     ESP_LOGD(TAG, "Queuing event HOMEKEY_TARGET_STATE");
-    xQueueSend(event_queue, &event, portMAX_DELAY);
+    event_post(event, EVENT_PRIO_NORMAL);
 }
 
 
