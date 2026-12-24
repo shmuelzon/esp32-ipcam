@@ -1,7 +1,7 @@
 idf_component_register(
     SRCS "audio_encoder.c" "camera.c" "config.c" "eth.c" "httpd.c" "ipcam.c"
         "log.c" "microphone.c" "motion_sensor.c" "mqtt.c" "ota.c" "resolve.c"
-        "rtp.c" "wifi.c"
+        "rtp.c" "rtsp.c" "wifi.c"
     INCLUDE_DIRS ".")
 
 target_compile_definitions(${COMPONENT_TARGET} PRIVATE

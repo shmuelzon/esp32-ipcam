@@ -2,8 +2,8 @@
 
 This project is a simple ESP32-based IP camera. It captures JPEG images from a
 camera supported by the [ESP32 Camera Driver](https://github.com/espressif/esp32-camera)
-and sends them, over RTP to a predefined destination. It's based on
-[ESP-IDF](https://github.com/espressif/esp-idf) release v5.1.1. Note that using
+and streams them over RTP to clients connecting to its built-in RTSP server. It's based on
+[ESP-IDF](https://github.com/espressif/esp-idf) release v5.5.6. Note that using
 any other ESP-IDF version might not be stable or even compile.
 
 IPCAM also supports PDM microphones and encodes the audio using the Opus audio
@@ -12,9 +12,12 @@ and expose its status over MQTT.
 
 It includes a very simple management web UI and a couple of additional URL:
 * http://<IP address>/still - Returns a single JPEG image
-* http://<IP address>/stream - Returns an SDP for reading the video stream. This
-  URL can be used as an input for a video player, e.g., FFmpeg or VLC, to view
-  the captured video stream
+
+The audio/video stream is available via RTSP at `rtsp://<IP address>/`. This
+URL can be used as an input for a video player, e.g., FFmpeg or VLC. Only RTP
+over UDP is supported (interleaved RTP over the RTSP TCP connection isn't), so
+with FFmpeg use `-rtsp_transport udp`. RTCP sender reports are sent for each
+stream so clients can synchronize the audio and video.
 
 The IPCAM devices can also connect to an MQTT bus and publish the following
 topics to help book-keeping:
@@ -124,21 +127,16 @@ The `eth` section below includes the following entries:
 
 _Note: Defining the `eth` section will disable Wi-Fi_
 
-The `rtp` section below includes the following entries:
+The `rtsp` section below includes the following entries:
 ```json
 {
-  "rtp": {
-    "host": "225.5.5.5",
-    "video_port": 5000,
-    "audio_port": 5002,
-    "ttl": 1
+  "rtsp": {
+    "port": 554
   }
 }
 ```
-* `host` - The IP address for publishing the audio/video stream
-* `video_port` - The UDP port for the video RTP packets (even port number)
-* `audio_port` - The UDP port for the audio RTP packets (even port number)
-* `ttl` - The time-to-live entry of the UDP packet
+* `port` - The TCP port of the RTSP server. RTP/RTCP are sent from UDP ports
+  5004/5005 (video) and 5006/5007 (audio)
 
 The `camera` section below includes the following entries:
 ```json

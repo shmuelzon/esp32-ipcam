@@ -59,49 +59,16 @@ static char *read_file(const char *path)
     return buf;
 }
 
-/* RTP Configuraton */
-const char *config_rtp_host_get(void)
+/* RTSP Configuraton */
+uint16_t config_rtsp_port_get(void)
 {
-    cJSON *rtp = cJSON_GetObjectItemCaseSensitive(config, "rtp");
-    cJSON *ip = cJSON_GetObjectItemCaseSensitive(rtp, "host");
-
-    if (cJSON_IsString(ip))
-        return ip->valuestring;
-
-    return "225.0.0.1";
-}
-
-static uint16_t config_rtp_port_get(const char *name, uint16_t default_value)
-{
-    cJSON *rtp = cJSON_GetObjectItemCaseSensitive(config, "rtp");
-    cJSON *port = cJSON_GetObjectItemCaseSensitive(rtp, name);
+    cJSON *rtsp = cJSON_GetObjectItemCaseSensitive(config, "rtsp");
+    cJSON *port = cJSON_GetObjectItemCaseSensitive(rtsp, "port");
 
     if (cJSON_IsNumber(port))
         return port->valuedouble;
 
-    return default_value;
-}
-
-uint16_t config_rtp_video_port_get(void)
-{
-    return config_rtp_port_get("video_port", 5000);
-}
-
-uint16_t config_rtp_audio_port_get(void)
-{
-    /* XXX TODO Return 0 if microphone isn't configured */
-    return config_rtp_port_get("audio_port", 5002);
-}
-
-uint8_t config_rtp_ttl_get(void)
-{
-    cJSON *rtp = cJSON_GetObjectItemCaseSensitive(config, "rtp");
-    cJSON *port = cJSON_GetObjectItemCaseSensitive(rtp, "ttl");
-
-    if (cJSON_IsNumber(port))
-        return port->valuedouble;
-
-    return 1;
+    return 554;
 }
 
 /* Camera Configuraton */

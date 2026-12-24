@@ -11,11 +11,8 @@ typedef enum config_network_type_t {
     NETWORK_TYPE_ETH,
 } config_network_type_t;
 
-/* RTP Configuraton */
-const char *config_rtp_host_get(void);
-uint16_t config_rtp_video_port_get(void);
-uint16_t config_rtp_audio_port_get(void);
-uint8_t config_rtp_ttl_get(void);
+/* RTSP Configuraton */
+uint16_t config_rtsp_port_get(void);
 
 /* Camera Configuraton */
 int config_camera_pin_pwdn_get(void);
