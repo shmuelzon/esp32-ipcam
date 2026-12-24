@@ -36,6 +36,11 @@ int mqtt_disconnect(void);
 
 uint8_t mqtt_is_connected(void);
 
+/* Publications waiting for a connection, and dropped since the queue was full
+ * or we ran out of memory */
+size_t mqtt_queued_publications_get(void);
+uint32_t mqtt_dropped_publications_get(void);
+
 int mqtt_initialize(void);
 
 #endif
