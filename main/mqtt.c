@@ -3,6 +3,8 @@
 #include <esp_err.h>
 #include <esp_log.h>
 #include <mqtt_client.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 #include <string.h>
 
 /* Constants */
@@ -10,8 +12,8 @@ static const char *TAG = "MQTT";
 /* Publications queued while disconnected are kept in RAM, don't let a long
  * outage (e.g. motion events while the network is down) eat all the memory */
 #define MAX_QUEUED_PUBLICATIONS 32
-/* Detect a dead broker connection (e.g. half-open TCP after a WiFi blip)
- * within ~1 minute instead of the default ~3 minutes */
+/* Detect a dead broker connection (e.g. half-open TCP after a WiFi stall)
+ * within ~45 seconds instead of the default ~3 minutes */
 #define KEEPALIVE_SEC 30
 
 /* Types */
@@ -38,6 +40,15 @@ static mqtt_subscription_t *subscription_list = NULL;
 static mqtt_publications_t *publications_list = NULL;
 static uint8_t is_connected = 0;
 static size_t num_queued_publications = 0;
+static uint32_t dropped_publications = 0;
+/* The subscription and publication lists are accessed both from the MQTT task
+ * (incoming messages, (dis)connection events) and from the application's task.
+ * Never call esp_mqtt_client_*() while holding this lock: the MQTT task holds
+ * the client's own lock while it calls us, so that would be an ABBA deadlock */
+static SemaphoreHandle_t lists_lock = NULL;
+
+#define LISTS_LOCK() xSemaphoreTakeRecursive(lists_lock, portMAX_DELAY)
+#define LISTS_UNLOCK() xSemaphoreGiveRecursive(lists_lock)
 
 /* Callback functions */
 static mqtt_on_connected_cb_t on_connected_cb = NULL;
@@ -130,13 +141,22 @@ static mqtt_publications_t *mqtt_publication_add(mqtt_publications_t **list,
             mqtt_publication_free(*cur);
             *cur = NULL;
             num_queued_publications--;
+            dropped_publications++;
         }
     }
 
-    pub = malloc(sizeof(*pub));
-
+    if (!(pub = malloc(sizeof(*pub))))
+        return NULL;
     pub->topic = strdup(topic);
-    pub->payload = malloc(len);
+    pub->payload = malloc(len ? len : 1);
+    if (!pub->topic || !pub->payload)
+    {
+        free(pub->topic);
+        free(pub->payload);
+        free(pub);
+        dropped_publications++;
+        return NULL;
+    }
     memcpy(pub->payload, payload, len);
     pub->len = len;
     pub->qos = qos;
@@ -167,30 +187,32 @@ static void mqtt_publications_free(mqtt_publications_t **list)
         mqtt_publication_free(cur);
     }
     *head = NULL;
-    num_queued_publications = 0;
 }
 
+/* Publish (oldest first, so retained topics end up with the latest value) and
+ * free a detached list of queued publications. The queue is newest-first */
 static void mqtt_publications_publish(mqtt_publications_t *list)
 {
     mqtt_publications_t *reversed = NULL, *next;
 
-    /* The queue is newest-first, publish oldest-first so retained topics end
-     * up with the latest value */
     for (; list; list = next)
     {
         next = list->next;
         list->next = reversed;
         reversed = list;
     }
-    publications_list = reversed;
 
     for (list = reversed; list; list = list->next)
     {
         ESP_LOGI(TAG, "Publishing from queue: %s = %.*s", list->topic,
             list->len, list->payload);
-        mqtt_publish(list->topic, list->payload, list->len, list->qos,
+        /* With a length of 0 the client uses strlen(), unless it's NULL */
+        esp_mqtt_client_publish(mqtt_handle, list->topic,
+            list->len ? (char *)list->payload : NULL, list->len, list->qos,
             list->retained);
     }
+
+    mqtt_publications_free(&reversed);
 }
 
 int mqtt_subscribe(const char *topic, int qos, mqtt_on_message_received_cb_t cb,
@@ -200,23 +222,27 @@ int mqtt_subscribe(const char *topic, int qos, mqtt_on_message_received_cb_t cb,
         return -1;
 
     ESP_LOGD(TAG, "Subscribing to %s", topic);
-    if (esp_mqtt_client_subscribe(mqtt_handle, topic, qos) < 0)
+    if (esp_mqtt_client_subscribe_single(mqtt_handle, topic, qos) < 0)
     {
         ESP_LOGE(TAG, "Failed subscribing to %s", topic);
         return -1;
     }
 
+    LISTS_LOCK();
     mqtt_subscription_add(&subscription_list, topic, cb, ctx, free_cb);
+    LISTS_UNLOCK();
     return 0;
 }
 
 int mqtt_unsubscribe_topic_prefix(const char *topic_prefix)
 {
-    mqtt_subscription_t *tmp, **cur = &subscription_list;
+    mqtt_subscription_t *tmp, *removed = NULL, **cur = &subscription_list;
     size_t prefix_len = strlen(topic_prefix);
 
     ESP_LOGD(TAG, "Unsubscribing topics with %s prefix", topic_prefix);
 
+    /* Detach matching subscriptions under the lock, unsubscribe without it */
+    LISTS_LOCK();
     while (*cur)
     {
         tmp = *cur;
@@ -226,7 +252,15 @@ int mqtt_unsubscribe_topic_prefix(const char *topic_prefix)
             continue;
         }
         *cur = (*cur)->next;
+        tmp->next = removed;
+        removed = tmp;
+    }
+    LISTS_UNLOCK();
 
+    while (removed)
+    {
+        tmp = removed;
+        removed = removed->next;
         ESP_LOGD(TAG, "Unsubscribing from %s", tmp->topic);
         if (is_connected)
             esp_mqtt_client_unsubscribe(mqtt_handle, tmp->topic);
@@ -239,7 +273,9 @@ int mqtt_unsubscribe_topic_prefix(const char *topic_prefix)
 int mqtt_unsubscribe(const char *topic)
 {
     ESP_LOGD(TAG, "Unsubscribing from %s", topic);
+    LISTS_LOCK();
     mqtt_subscription_remove(&subscription_list, topic);
+    LISTS_UNLOCK();
 
     if (!is_connected)
         return 0;
@@ -250,19 +286,26 @@ int mqtt_unsubscribe(const char *topic)
 int mqtt_publish(const char *topic, uint8_t *payload, size_t len, int qos,
     uint8_t retained)
 {
-    if (is_connected)
-    {
-        return esp_mqtt_client_publish(mqtt_handle, (char *)topic,
-            (char *)payload, len, qos, retained) < 0;
-    }
+    uint8_t connected;
 
     /* If we're currently not connected, queue publication. Bypass this with
-     * mqtt_publish_now() for anything that mustn't be delivered late */
-    ESP_LOGD(TAG, "MQTT is disconnected, adding publication to queue...");
-    mqtt_publication_add(&publications_list, topic, payload, len, qos,
-        retained);
+     * mqtt_publish_now() for anything that mustn't be delivered late. The check
+     * and the queuing are atomic with respect to the connected event flushing
+     * the queue */
+    LISTS_LOCK();
+    if (!(connected = is_connected))
+    {
+        ESP_LOGD(TAG, "MQTT is disconnected, adding publication to queue...");
+        mqtt_publication_add(&publications_list, topic, payload, len, qos,
+            retained);
+    }
+    LISTS_UNLOCK();
 
-    return 0;
+    if (!connected)
+        return 0;
+
+    return esp_mqtt_client_publish(mqtt_handle, (char *)topic,
+        (char *)payload, len, qos, retained) < 0;
 }
 
 int mqtt_publish_now(const char *topic, uint8_t *payload, size_t len, int qos,
@@ -286,6 +329,8 @@ static void mqtt_message_cb(const char *topic, size_t topic_len,
     ESP_LOGD(TAG, "Received: %.*s => %.*s (%d)\n", topic_len, topic, len,
         payload, (int)len);
 
+    /* The callbacks only queue the message (bounded wait) for the app task */
+    LISTS_LOCK();
     for (cur = subscription_list; cur; cur = cur->next)
     {
         /* TODO: Correctly match MQTT topics (i.e. support wildcards) */
@@ -297,26 +342,34 @@ static void mqtt_message_cb(const char *topic, size_t topic_len,
 
         cur->cb(cur->topic, payload, len, cur->ctx);
     }
+    LISTS_UNLOCK();
 }
 
 static void mqtt_event_cb(void *handler_args, esp_event_base_t base,
     int32_t event_id, void *event_data)
 {
     esp_mqtt_event_handle_t event = event_data;
+    mqtt_publications_t *queued;
 
     switch ((esp_mqtt_event_id_t)event_id) {
     case MQTT_EVENT_CONNECTED:
         ESP_LOGI(TAG, "MQTT client connected");
+        LISTS_LOCK();
         is_connected = 1;
-        mqtt_publications_publish(publications_list);
-        mqtt_publications_free(&publications_list);
+        queued = publications_list;
+        publications_list = NULL;
+        num_queued_publications = 0;
+        LISTS_UNLOCK();
+        mqtt_publications_publish(queued);
         if (on_connected_cb)
             on_connected_cb();
         break;
     case MQTT_EVENT_DISCONNECTED:
         ESP_LOGI(TAG, "MQTT client disconnected");
+        LISTS_LOCK();
         is_connected = 0;
         mqtt_subscriptions_free(&subscription_list);
+        LISTS_UNLOCK();
         if (on_disconnected_cb)
             on_disconnected_cb();
         break;
@@ -381,8 +434,10 @@ int mqtt_connect(const char *host, uint16_t port, const char *client_id,
 int mqtt_disconnect(void)
 {
     ESP_LOGI(TAG, "Disconnecting MQTT client");
+    LISTS_LOCK();
     is_connected = 0;
     mqtt_subscriptions_free(&subscription_list);
+    LISTS_UNLOCK();
     if (mqtt_handle)
         esp_mqtt_client_destroy(mqtt_handle);
     mqtt_handle = NULL;
@@ -395,8 +450,21 @@ uint8_t mqtt_is_connected(void)
     return is_connected;
 }
 
+size_t mqtt_queued_publications_get(void)
+{
+    return num_queued_publications;
+}
+
+uint32_t mqtt_dropped_publications_get(void)
+{
+    return dropped_publications;
+}
+
 int mqtt_initialize(void)
 {
     ESP_LOGD(TAG, "Initializing MQTT client");
+    if (!(lists_lock = xSemaphoreCreateRecursiveMutex()))
+        return -1;
+
     return 0;
 }
