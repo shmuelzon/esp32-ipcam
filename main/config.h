@@ -14,6 +14,16 @@ typedef enum config_network_type_t {
 /* RTSP Configuraton */
 uint16_t config_rtsp_port_get(void);
 
+/* HomeKey Configuration */
+const char *config_homekey_setup_code_get(void);
+const char *config_homekey_setup_id_get(void);
+const char *config_homekey_hardware_finish_get(void);
+const char *config_homekey_lock_state_topic_get(void);
+int config_homekey_nfc_sck_get(void);
+int config_homekey_nfc_miso_get(void);
+int config_homekey_nfc_mosi_get(void);
+int config_homekey_nfc_cs_get(void);
+
 /* Camera Configuraton */
 int config_camera_pin_pwdn_get(void);
 int config_camera_pin_reset_get(void);

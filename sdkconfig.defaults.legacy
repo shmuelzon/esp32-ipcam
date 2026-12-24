@@ -1,0 +1,11 @@
+# Camera-only build (no HomeKit/HomeKey) for 4MB flash devices and for
+# devices still using the legacy (v0.1.0) partition table, which can only be
+# changed over USB/serial. Applied on top of sdkconfig.defaults:
+#   idf.py -B build-legacy -D SDKCONFIG=build-legacy/sdkconfig \
+#     -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.legacy" build
+CONFIG_IPCAM_HOMEKEY=n
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_legacy.csv"
+# Without HomeKit there's plenty of internal RAM (~85KB free), spend some of it
+# on more TX buffers to absorb bursts (large frames, momentary airtime stalls)
+CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=32

@@ -36,6 +36,24 @@ topics to help book-keeping:
   average/maximum frame sizes, dropped frames, camera capture failures, audio
   packet rate, `ENOMEM` send retries, send errors and free memory
 
+## Pre-built Images
+
+Each [release](https://github.com/shmuelzon/esp32-ipcam/releases) includes
+images for the following variants:
+* `esp32`, `esp32s3` - The default build, for devices with 8MB of flash (e.g.
+  the XIAO ESP32S3 Sense), including HomeKit/HomeKey support
+* `esp32-legacy`, `esp32s3-legacy` - Camera-only, using the legacy partition
+  table, for devices with 4MB of flash (e.g. the ESP-CAM) or that were flashed
+  with v0.1.0
+
+`ipcam-full.<variant>.bin` is a complete flash image, including the default
+configuration file, to be flashed at offset 0, e.g.:
+```bash
+esptool.py --chip esp32s3 write_flash 0x0 ipcam-full.esp32s3.bin
+```
+`ipcam.<variant>.bin` is the application image, for over-the-air updates of a
+device already running the same variant, e.g. via its web interface.
+
 ## Compiling
 
 1. Install `ESP-IDF`
@@ -59,6 +77,17 @@ and flash (make sure to modify the serial device your ESP32 is connected to):
 
 ```bash
 idf.py build flash
+```
+
+The default build targets devices with (at least) 8MB of flash, e.g. the XIAO
+ESP32S3 Sense, and includes HomeKit/HomeKey support. For devices with 4MB of
+flash, or devices that were flashed with v0.1.0 and should keep being updated
+over-the-air (see [OTA](#ota)), build the camera-only variant, which uses the
+legacy partition table:
+
+```bash
+idf.py -B build-legacy -D SDKCONFIG=build-legacy/sdkconfig \
+  -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.legacy" build
 ```
 
 ## Remote Logging
@@ -228,6 +257,51 @@ The `motion` section below includes the following entries:
 ```
 * `pin` - The GPIO the motion sensor is connected to
 
+The optional `homekey` section below enables Apple HomeKey support. The device
+is exposed to HomeKit as a lock, with a PN532 NFC reader authenticating Apple
+Wallet home keys. It doesn't actuate a lock itself: successful taps and HomeKit
+lock/unlock requests are published over MQTT (see below) so another system,
+e.g., Home Assistant, can decide whether to actuate the real lock, and the real
+lock's state is read from an MQTT topic and exposed to HomeKit:
+```json
+{
+  "homekey": {
+    "setup_code": "XXX-XX-XXX",
+    "setup_id": "XXXX",
+    "hardware_finish": "black",
+    "lock_state_topic": "homeassistant/lock/front_door/state",
+    "nfc": {
+      "sck": 7,
+      "miso": 8,
+      "mosi": 9,
+      "cs": 2
+    }
+  }
+}
+```
+* `setup_code` - The HomeKit setup code used when adding the accessory to the
+  Home app. Omitting it disables HomeKey support
+* `setup_id` - The HomeKit setup ID (4 alphanumeric characters)
+* `hardware_finish` - The color of the key in Apple Wallet. One of `tan`,
+  `gold`, `silver` or `black`
+* `lock_state_topic` - The MQTT topic holding the state of the real lock, with
+  a Home Assistant lock state as payload: `locked`, `unlocked`, `locking`,
+  `unlocking`, `open`, `opening` or `jammed`. Home Assistant's
+  [MQTT Statestream](https://www.home-assistant.io/integrations/mqtt_statestream/)
+  integration publishes exactly that, retained
+* `nfc` - The SPI pins the PN532 is connected to
+
+When HomeKey is enabled, the following topics are published as well:
+* `IPCAM-XXXX/HomeKey/Tap` - A JSON object with the `issuerId` (the Apple Home
+  user) and `endpointId` (the iPhone/Apple Watch) of a successfully
+  authenticated HomeKey
+* `IPCAM-XXXX/HomeKey/Request` - A JSON object with the `action` (`lock`/
+  `unlock`) requested from HomeKit, e.g., the Home app or Siri, and the
+  `issuerId` of the requesting controller, or `null` if unknown. Note that
+  requests are usually relayed by the home hub, so this is typically the Home
+  owner's ID regardless of who made the request and can't be used to identify
+  people
+
 The `mqtt` section below includes the following entries:
 ```json
 {
@@ -295,6 +369,11 @@ image it's based on the git tag and for the configuration file it's an MD5 hash
 of its contents. In order to force an upgrade regardless of the currently
 installed version, run `idf.py force-upload` or `idf.py force-upload-config`
 respectively.
+
+Note that the partition table can't be changed over-the-air: devices first
+flashed with v0.1.0 use the legacy (4MB) partition table and must either keep
+being updated with the camera-only variant (see [Compiling](#compiling)), or be
+flashed once more via the serial interface with the default build.
 
 ## Module Compatibility
 The following sections include the camera configuration for common modules

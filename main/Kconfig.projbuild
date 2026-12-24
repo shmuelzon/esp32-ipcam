@@ -1,0 +1,11 @@
+menu "IPCAM"
+
+    config IPCAM_HOMEKEY
+        bool "HomeKit lock with HomeKey (NFC) support"
+        default y
+        help
+            Expose a HomeKit lock and act as a HomeKey (NFC) reader. Disable for
+            camera-only builds, e.g. devices with the smaller (legacy) partition
+            table that can't fit the HomeKit stack.
+
+endmenu

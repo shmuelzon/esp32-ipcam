@@ -256,12 +256,26 @@ int mqtt_publish(const char *topic, uint8_t *payload, size_t len, int qos,
             (char *)payload, len, qos, retained) < 0;
     }
 
-    /* If we're currently not connected, queue publication */
+    /* If we're currently not connected, queue publication. Bypass this with
+     * mqtt_publish_now() for anything that mustn't be delivered late */
     ESP_LOGD(TAG, "MQTT is disconnected, adding publication to queue...");
     mqtt_publication_add(&publications_list, topic, payload, len, qos,
         retained);
 
     return 0;
+}
+
+int mqtt_publish_now(const char *topic, uint8_t *payload, size_t len, int qos,
+    uint8_t retained)
+{
+    if (!is_connected)
+    {
+        ESP_LOGW(TAG, "MQTT is disconnected, dropping %s", topic);
+        return -1;
+    }
+
+    return esp_mqtt_client_publish(mqtt_handle, (char *)topic,
+        (char *)payload, len, qos, retained) < 0;
 }
 
 static void mqtt_message_cb(const char *topic, size_t topic_len,

@@ -224,6 +224,70 @@ int config_motion_sensor_pin_get(void)
     return -1;
 }
 
+/* HomeKey Configuration */
+static const char *config_homekey_string_get(const char *name)
+{
+    cJSON *homekey = cJSON_GetObjectItemCaseSensitive(config, "homekey");
+    cJSON *value = cJSON_GetObjectItemCaseSensitive(homekey, name);
+
+    if (cJSON_IsString(value))
+        return value->valuestring;
+
+    return NULL;
+}
+
+const char *config_homekey_setup_code_get(void)
+{
+    return config_homekey_string_get("setup_code");
+}
+
+const char *config_homekey_setup_id_get(void)
+{
+    return config_homekey_string_get("setup_id") ? : "IPCM";
+}
+
+const char *config_homekey_hardware_finish_get(void)
+{
+    return config_homekey_string_get("hardware_finish") ? : "black";
+}
+
+const char *config_homekey_lock_state_topic_get(void)
+{
+    return config_homekey_string_get("lock_state_topic");
+}
+
+static int config_homekey_nfc_pin_get(const char *name)
+{
+    cJSON *homekey = cJSON_GetObjectItemCaseSensitive(config, "homekey");
+    cJSON *nfc = cJSON_GetObjectItemCaseSensitive(homekey, "nfc");
+    cJSON *pin = cJSON_GetObjectItemCaseSensitive(nfc, name);
+
+    if (cJSON_IsNumber(pin))
+        return pin->valuedouble;
+
+    return -1;
+}
+
+int config_homekey_nfc_sck_get(void)
+{
+    return config_homekey_nfc_pin_get("sck");
+}
+
+int config_homekey_nfc_miso_get(void)
+{
+    return config_homekey_nfc_pin_get("miso");
+}
+
+int config_homekey_nfc_mosi_get(void)
+{
+    return config_homekey_nfc_pin_get("mosi");
+}
+
+int config_homekey_nfc_cs_get(void)
+{
+    return config_homekey_nfc_pin_get("cs");
+}
+
 /* Ethernet Configuration */
 const char *config_network_eth_phy_get(void)
 {

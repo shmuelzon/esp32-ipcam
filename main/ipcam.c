@@ -2,6 +2,7 @@
 #include "camera.h"
 #include "config.h"
 #include "eth.h"
+#include "homekey.h"
 #include "httpd.h"
 #include "log.h"
 #include "microphone.h"
@@ -27,6 +28,7 @@
 #include <freertos/task.h>
 #include <freertos/timers.h>
 #include <inttypes.h>
+#include <ctype.h>
 #include <string.h>
 
 #define MAX_TOPIC_LEN 256
@@ -325,8 +327,124 @@ static void management_unsubscribe(void)
     mqtt_unsubscribe("IPCAM/Restart");
 }
 
+/* HomeKey functions */
+static void _homekey_on_lock_state_mqtt(const char *topic,
+    const uint8_t *payload, size_t len, void *ctx);
+
+static void homekey_on_lock_state_mqtt(const char *topic,
+    const uint8_t *payload, size_t len, void *ctx)
+{
+    static const struct {
+        const char *name;
+        homekey_lock_state_t current;
+        homekey_lock_state_t target;
+    } *p, states[] = {
+        /* Home Assistant lock states */
+        { "locked", HOMEKEY_LOCK_STATE_SECURED, HOMEKEY_LOCK_STATE_SECURED },
+        { "unlocked", HOMEKEY_LOCK_STATE_UNSECURED, HOMEKEY_LOCK_STATE_UNSECURED },
+        { "locking", HOMEKEY_LOCK_STATE_UNSECURED, HOMEKEY_LOCK_STATE_SECURED },
+        { "unlocking", HOMEKEY_LOCK_STATE_SECURED, HOMEKEY_LOCK_STATE_UNSECURED },
+        { "open", HOMEKEY_LOCK_STATE_UNSECURED, HOMEKEY_LOCK_STATE_UNSECURED },
+        { "opening", HOMEKEY_LOCK_STATE_UNSECURED, HOMEKEY_LOCK_STATE_UNSECURED },
+        { "jammed", HOMEKEY_LOCK_STATE_JAMMED, HOMEKEY_LOCK_STATE_UNKNOWN },
+        { NULL, HOMEKEY_LOCK_STATE_UNKNOWN, HOMEKEY_LOCK_STATE_UNKNOWN },
+    };
+    char state[16];
+    size_t i, j = 0;
+
+    /* Be lenient, ignore quotes (e.g. JSON encoded strings), spaces and case */
+    for (i = 0; i < len && j < sizeof(state) - 1; i++)
+    {
+        if (payload[i] != '"' && !isspace(payload[i]))
+            state[j++] = tolower(payload[i]);
+    }
+    state[j] = '\0';
+
+    for (p = states; p->name; p++)
+    {
+        if (!strcmp(p->name, state))
+            break;
+    }
+
+    ESP_LOGI(TAG, "Lock state: %s", state);
+    homekey_lock_state_set(p->current, p->target);
+}
+
+static void homekey_subscribe(void)
+{
+    const char *topic = config_homekey_lock_state_topic_get();
+
+    if (!config_homekey_setup_code_get() || !topic)
+        return;
+
+    mqtt_subscribe(topic, 0, _homekey_on_lock_state_mqtt, NULL, NULL);
+}
+
+static void homekey_unsubscribe(void)
+{
+    const char *topic = config_homekey_lock_state_topic_get();
+
+    if (!config_homekey_setup_code_get() || !topic)
+        return;
+
+    mqtt_unsubscribe(topic);
+}
+
+static void homekey_on_tap(const char *issuer_id, const char *endpoint_id)
+{
+    char topic[MAX_TOPIC_LEN];
+    char payload[256];
+    int len;
+
+    len = snprintf(payload, sizeof(payload),
+        "{\"issuerId\":\"%s\",\"endpointId\":\"%s\"}", issuer_id, endpoint_id);
+    if (len >= sizeof(payload))
+    {
+        ESP_LOGE(TAG, "HomeKey tap payload too long");
+        return;
+    }
+    snprintf(topic, MAX_TOPIC_LEN, "%s/HomeKey/Tap", device_name_get());
+    /* Never queue: a tap replayed after an outage could unlock the door long
+     * after whoever tapped has gone */
+    if (mqtt_publish_now(topic, (uint8_t *)payload, len,
+        config_mqtt_qos_get(), 0))
+    {
+        ESP_LOGW(TAG, "Not connected, HomeKey tap ignored");
+    }
+}
+
+static void homekey_on_target_state(homekey_lock_state_t target,
+    const char *issuer_id)
+{
+    char topic[MAX_TOPIC_LEN];
+    char payload[128];
+    int len;
+
+    len = snprintf(payload, sizeof(payload),
+        "{\"action\":\"%s\",\"issuerId\":%s%s%s}",
+        target == HOMEKEY_LOCK_STATE_SECURED ? "lock" : "unlock",
+        issuer_id ? "\"" : "", issuer_id ? : "null", issuer_id ? "\"" : "");
+    if (len >= sizeof(payload))
+    {
+        ESP_LOGE(TAG, "HomeKey request payload too long");
+        return;
+    }
+
+    snprintf(topic, MAX_TOPIC_LEN, "%s/HomeKey/Request", device_name_get());
+    /* Never queue: a lock/unlock request replayed after an outage would act
+     * on a stale request */
+    if (mqtt_publish_now(topic, (uint8_t *)payload, len,
+        config_mqtt_qos_get(), 0))
+    {
+        ESP_LOGW(TAG, "Not connected, HomeKey %s request ignored",
+            target == HOMEKEY_LOCK_STATE_SECURED ? "lock" : "unlock");
+    }
+}
+
+/* Camera functions */
 static void cleanup(void)
 {
+    homekey_unsubscribe();
     ota_unsubscribe();
     management_unsubscribe();
 }
@@ -368,6 +486,7 @@ static void mqtt_on_connected(void)
     self_publish();
     ota_subscribe();
     management_subscribe();
+    homekey_subscribe();
 }
 
 static void mqtt_on_disconnected(void)
@@ -417,6 +536,9 @@ typedef enum {
     EVENT_TYPE_MQTT_CONNECTED,
     EVENT_TYPE_MQTT_DISCONNECTED,
     EVENT_TYPE_MOTION_SENSOR_TRIGGERED,
+    EVENT_TYPE_HOMEKEY_LOCK_STATE_MQTT,
+    EVENT_TYPE_HOMEKEY_TAP,
+    EVENT_TYPE_HOMEKEY_TARGET_STATE,
 } event_type_t;
 
 typedef struct {
@@ -436,6 +558,14 @@ typedef struct {
             int pin;
             int level;
         } motion_sensor_triggered;
+        struct {
+            char *issuer_id;
+            char *endpoint_id;
+        } homekey_tap;
+        struct {
+            homekey_lock_state_t target;
+            char *issuer_id;
+        } homekey_target_state;
     };
 } event_t;
 
@@ -494,6 +624,24 @@ static void ipcam_handle_event(event_t *event)
     case EVENT_TYPE_MOTION_SENSOR_TRIGGERED:
         motion_sensor_on_trigger(event->motion_sensor_triggered.pin,
             event->motion_sensor_triggered.level);
+        break;
+    case EVENT_TYPE_HOMEKEY_LOCK_STATE_MQTT:
+        homekey_on_lock_state_mqtt(event->mqtt_message.topic,
+            event->mqtt_message.payload, event->mqtt_message.len,
+            event->mqtt_message.ctx);
+        free(event->mqtt_message.topic);
+        free(event->mqtt_message.payload);
+        break;
+    case EVENT_TYPE_HOMEKEY_TAP:
+        homekey_on_tap(event->homekey_tap.issuer_id,
+            event->homekey_tap.endpoint_id);
+        free(event->homekey_tap.issuer_id);
+        free(event->homekey_tap.endpoint_id);
+        break;
+    case EVENT_TYPE_HOMEKEY_TARGET_STATE:
+        homekey_on_target_state(event->homekey_target_state.target,
+            event->homekey_target_state.issuer_id);
+        free(event->homekey_target_state.issuer_id);
         break;
     }
 
@@ -674,6 +822,51 @@ static void _motion_sensor_triggered(int pin, int level)
     xQueueSend(event_queue, &event, portMAX_DELAY);
 }
 
+static void _homekey_on_lock_state_mqtt(const char *topic,
+    const uint8_t *payload, size_t len, void *ctx)
+{
+    _mqtt_on_message(EVENT_TYPE_HOMEKEY_LOCK_STATE_MQTT, topic, payload, len,
+        ctx);
+}
+
+static char *bytes_to_hex(const uint8_t *data, size_t len)
+{
+    char *hex = malloc(len * 2 + 1);
+    size_t i;
+
+    for (i = 0; i < len; i++)
+        sprintf(hex + i * 2, "%02X", data[i]);
+    hex[len * 2] = '\0';
+
+    return hex;
+}
+
+static void _homekey_on_tap(const uint8_t *issuer_id, size_t issuer_id_len,
+    const uint8_t *endpoint_id, size_t endpoint_id_len)
+{
+    event_t *event = malloc(sizeof(*event));
+
+    event->type = EVENT_TYPE_HOMEKEY_TAP;
+    event->homekey_tap.issuer_id = bytes_to_hex(issuer_id, issuer_id_len);
+    event->homekey_tap.endpoint_id = bytes_to_hex(endpoint_id, endpoint_id_len);
+
+    ESP_LOGD(TAG, "Queuing event HOMEKEY_TAP");
+    xQueueSend(event_queue, &event, portMAX_DELAY);
+}
+
+static void _homekey_on_target_state(homekey_lock_state_t target,
+    const uint8_t *issuer_id, size_t issuer_id_len)
+{
+    event_t *event = malloc(sizeof(*event));
+
+    event->type = EVENT_TYPE_HOMEKEY_TARGET_STATE;
+    event->homekey_target_state.target = target;
+    event->homekey_target_state.issuer_id =
+        issuer_id ? bytes_to_hex(issuer_id, issuer_id_len) : NULL;
+
+    ESP_LOGD(TAG, "Queuing event HOMEKEY_TARGET_STATE");
+    xQueueSend(event_queue, &event, portMAX_DELAY);
+}
 
 
 void app_main()
@@ -775,6 +968,18 @@ void app_main()
 
     /* Start IPCAM task */
     ESP_ERROR_CHECK(start_ipcam_task());
+
+    /* Init HomeKey, if configured */
+    if (config_homekey_setup_code_get())
+    {
+        ESP_ERROR_CHECK(homekey_initialize(device_name_get(), device_name_get(),
+            config_homekey_setup_code_get(), config_homekey_setup_id_get(),
+            config_homekey_hardware_finish_get(), config_homekey_nfc_sck_get(),
+            config_homekey_nfc_miso_get(), config_homekey_nfc_mosi_get(),
+            config_homekey_nfc_cs_get()));
+        homekey_set_on_tap_cb(_homekey_on_tap);
+        homekey_set_on_target_state_cb(_homekey_on_target_state);
+    }
 
     /* Failed to load configuration or it wasn't set, create access point */
     if (config_failed || !strcmp(config_network_wifi_ssid_get() ? : "", "MY_SSID"))

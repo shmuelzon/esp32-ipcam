@@ -22,6 +22,10 @@ int mqtt_unsubscribe_topic_prefix(const char *topic_prefix);
 int mqtt_unsubscribe(const char *topic);
 int mqtt_publish(const char *topic, uint8_t *payload, size_t len, int qos,
     uint8_t retained);
+/* Like mqtt_publish() but never queued for later: fails if not connected. For
+ * time-sensitive messages (e.g. unlock requests) that must not be replayed */
+int mqtt_publish_now(const char *topic, uint8_t *payload, size_t len, int qos,
+    uint8_t retained);
 
 int mqtt_connect(const char *host, uint16_t port, const char *client_id,
     const char *username, const char *password, uint8_t ssl,

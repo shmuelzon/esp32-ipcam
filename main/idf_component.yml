@@ -1,6 +1,41 @@
 ## IDF Component Manager Manifest File
 dependencies:
   idf:
-    version: ">=5.0"
+    version: ">=5.5"
   espressif/mdns: "^1.2.1"
   espressif/esp32-camera: "^2.0.5"
+  # HomeKit Accessory Protocol, rednblkx's fork adds NFC Access (HomeKey)
+  esp_hap_core:
+    git: https://github.com/rednblkx/esp-homekit-sdk.git
+    path: components/homekit/esp_hap_core
+    version: 1d1ea30bba62ed9c9d55da6613d828a658ec2a39
+  esp_hap_apple_profiles:
+    git: https://github.com/rednblkx/esp-homekit-sdk.git
+    path: components/homekit/esp_hap_apple_profiles
+    version: 1d1ea30bba62ed9c9d55da6613d828a658ec2a39
+  esp_hap_platform:
+    git: https://github.com/rednblkx/esp-homekit-sdk.git
+    path: components/homekit/esp_hap_platform
+    version: 1d1ea30bba62ed9c9d55da6613d828a658ec2a39
+  hkdf-sha:
+    git: https://github.com/rednblkx/esp-homekit-sdk.git
+    path: components/homekit/hkdf-sha
+    version: 1d1ea30bba62ed9c9d55da6613d828a658ec2a39
+  mu_srp:
+    git: https://github.com/rednblkx/esp-homekit-sdk.git
+    path: components/homekit/mu_srp
+    version: 1d1ea30bba62ed9c9d55da6613d828a658ec2a39
+  # HomeKey reader protocol
+  DigitalDoorKey:
+    git: https://github.com/rednblkx/DigitalDoorKey.git
+    version: 80e4a1e14eab3646b62ab3bdad6d2ed01d399375
+  # PN532 NFC frontend
+  pn532_cxx:
+    git: https://github.com/rednblkx/pn532_cxx.git
+    version: e1105d79c5628999371b8cc8aae37deb557e6ace
+  pn532_hal:
+    git: https://github.com/rednblkx/esp-hal-pn532.git
+    version: aeaacb67c8ba71d9b3907866ebe7a683eed8d26e
+  loggable:
+    git: https://github.com/rednblkx/loggable-thing.git
+    version: 6a7c80d951c4833da0e527065eeb0bfc861bcabb
